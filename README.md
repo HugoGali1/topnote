@@ -243,7 +243,7 @@ viable.
 
 ## Licencia
 
-- Código: tuyo.
+- Código: licencia MIT (ver [`LICENSE`](LICENSE)). No cubre los datos.
 - Datos: `data/catalog.json` se genera a partir de dos datasets de Kaggle
   publicados por olgagmiufana1, que no se incluyen en el repositorio y hay
   que descargar aparte:
