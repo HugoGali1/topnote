@@ -1,73 +1,152 @@
-# Top Note 🌸
+# Top Note
 
-**Top Note** es un recomendador de fragancias que combina un catálogo masivo
-de perfumes —más de **30.000 entradas** fusionadas desde **Parfumo** y
-**Fragrantica** (incluyendo +14.000 perfumes árabes)— con un **perfumista IA**
-basado en Google Gemini.
+**Top Note** es un recomendador de perfumes: un catálogo de unos 44.600
+(fusionado desde **Parfumo** y **Fragrantica**) y un **perfumista IA** basado
+en Google Gemini.
 
-Le describes lo que buscas con tus propias palabras («algo amaderado y cálido
-para el invierno, parecido a Baccarat Rouge») y la app prefiltra el catálogo,
-se lo pasa al modelo y te devuelve 3–5 recomendaciones razonadas, con sus
-notas, acordes y por qué encajan.
+Le describes lo que buscas con tus palabras («algo amaderado y cálido para el
+invierno, parecido a Baccarat Rouge»), la app preselecciona candidatos del
+catálogo, se los pasa al modelo y te devuelve unas pocas recomendaciones
+razonadas, con sus notas y por qué encajan.
 
-## ✨ Características
+## Demo pública
 
-- 🔎 **Búsqueda en lenguaje natural** — describe el aroma o la ocasión y deja
-  que el LLM interprete la intención.
-- 🧴 **Catálogo de +30k fragancias** — Parfumo + Fragrantica fusionados, con
-  notas traducidas al español, familia, género, temporada y rating normalizado.
-- 🧠 **Perfumista IA (Gemini 2.5 Flash)** — re-rankea los candidatos y explica
-  cada recomendación.
-- 🎚️ **Filtros duros** — familia olfativa, género, temporada y año.
-- 🖼️ **Imágenes oficiales** — scraping respetuoso desde los CDN de las fuentes,
-  con fallback a un frasco 3D estilizado (Three.js).
-- ♾️ **Scroll infinito** y UI animada (React + Framer Motion), sin build.
-- 🔐 **Backend NestJS** opcional con autenticación JWT para guardar favoritos.
+Puedes probarlo sin instalar nada en
+<https://hugogaliana.com/topnote>. La historia del proyecto está en
+<https://hugogaliana.com/proyectos/top-note>.
 
-## 🛠️ Stack
+La demo no es exactamente este repositorio:
+
+| | Demo pública | Este repositorio |
+|---|---|---|
+| Catálogo | 5.000 perfumes | unos 44.600 |
+| Cuentas | no hay; favoritos e historial se guardan en tu navegador | registro e inicio de sesión con backend propio |
+| Gemini | función serverless en Vercel, con la clave en el servidor | backend NestJS, con la clave en `server/.env` |
+
+En las dos, Gemini elige entre 80 candidatos.
+
+## Características
+
+- **Búsqueda en lenguaje natural**: describes el aroma o la ocasión y el modelo
+  interpreta la intención.
+- **Catálogo de unos 44.600 perfumes** de Parfumo y Fragrantica, incluida
+  perfumería árabe (Lattafa, Ajmal, Maison Alhambra…), con las notas traducidas al español (queda alguna en inglés),
+  familia, género, temporada y valoración.
+- **Perfumista IA (Gemini)**: reordena los candidatos y explica cada
+  recomendación. El modelo por defecto es `gemini-2.5-flash-lite`.
+- **Filtros** por familia olfativa, género y temporada.
+- **Imágenes** de los perfumes cuando las hay y, si no, un frasco dibujado.
+- **Scroll infinito** e interfaz animada (React y Framer Motion), sin paso de
+  build.
+- **Cuentas**: favoritos e historial en el servidor, verificación de email y
+  restablecimiento de contraseña.
+
+## Stack
 
 | Capa | Tecnología |
 |------|------------|
 | Frontend | React (vía CDN, sin build), Framer Motion, Three.js |
-| IA | Google Gemini 2.5 Flash |
-| Backend | NestJS + JWT (opcional) |
-| Datos | Python (stdlib), datasets de Kaggle (Parfumo + Fragrantica) |
+| IA | Google Gemini |
+| Backend | NestJS, Postgres (Supabase) con migraciones |
+| Sesión | cookies httpOnly, JWT con refresh rotatorio, protección CSRF |
+| Datos | Python, datasets de Kaggle (Parfumo y Fragrantica) |
 
-> **Nota sobre las API keys:** la clave de Gemini se introduce en el navegador
-> y se guarda solo en `localStorage` — nunca se sube al repositorio. El backend
-> usa un `server/.env` local (mira `server/.env.example`) que está ignorado por
-> git.
+El detalle del backend (endpoints, sesión, límites de peticiones, migraciones y
+email) está en [`server/README.md`](server/README.md).
 
 ## Estructura
 
 ```
-perfumes/
-├── index.html                   # SPA React (CDN, sin build)
+.
+├── index.html           # la aplicación (React por CDN, sin build)
 ├── data/
-│   ├── parfumo_data.csv         # dataset crudo (descargar de Kaggle)
-│   └── catalog.json             # catálogo procesado (generado)
+│   ├── catalog.json     # catálogo ya procesado
+│   └── parfumo_data.csv # dataset de Parfumo (se descarga aparte, no se incluye)
+├── assets/              # logo
+├── server/              # backend NestJS
 ├── scripts/
-│   ├── translations.py          # tablas EN -> ES + heurísticas
-│   ├── ingest_parfumo.py        # CSV -> catalog.json
-│   └── fetch_images.py          # rellena catalog.json con imágenes oficiales
-└── README.md
+│   ├── ingest_parfumo.py               # CSV de Parfumo -> catalog.json
+│   ├── add_perfumes_from_dataset.py    # añade perfumes del dataset de Fragrantica
+│   ├── fix_gender.py                   # corrige el género con Fragrantica
+│   ├── dedupe_cross_source.py          # fusiona duplicados entre las dos fuentes
+│   ├── fetch_images.py                 # imágenes desde Parfumo
+│   ├── fetch_images_by_brand.py        # imágenes de Fragrantica, por marca
+│   ├── fetch_images_fragrantica.py     # imágenes de Fragrantica, vía buscadores
+│   ├── match_fragrantica_dataset.py    # imágenes cruzando con el dataset, sin scraping
+│   ├── recover_missing_images.py       # segunda pasada para los que no tienen
+│   ├── translations.py                 # tablas EN -> ES y heurísticas
+│   ├── notes_es.py                     # traducción de notas de Fragrantica
+│   └── serve.py                        # servidor estático sin caché
+├── start.ps1            # arranca backend y frontend (PowerShell)
+├── App.jsx              # versión anterior de la app, con 32 perfumes
+├── Top Note.html        # maqueta estática de la interfaz
+└── demo.html            # prueba de la animación de llenado del frasco
 ```
 
-## Setup inicial (una vez)
+## Puesta en marcha
 
-### 1. Descargar el dataset de Parfumo
+El catálogo ya viene en el repositorio, así que no hace falta generarlo. Para
+ver el catálogo basta con servir el frontend; **para buscar con el perfumista IA
+hace falta el backend**.
 
-Fuente: <https://www.kaggle.com/datasets/olgagmiufana1/parfumo-fragrance-dataset>
+Necesitas Node.js, Python, una base de datos Postgres (por ejemplo en
+[Supabase](https://supabase.com)) y una clave de Gemini, que se consigue en
+<https://aistudio.google.com/apikey>.
 
-Requiere cuenta gratuita de Kaggle. Descarga el ZIP, extrae el archivo
-CSV y déjalo en `data/parfumo_data.csv`.
+### 1. Backend
 
-> Alternativa por terminal con la CLI de Kaggle:
+```powershell
+cd server
+copy .env.example .env
+npm install
+```
+
+En `server/.env`:
+
+- Rellena `DATABASE_URL`, `JWT_SECRET` y `GEMINI_API_KEY`.
+- Cambia `PORT` a `3001`, que es donde lo busca el frontend (el ejemplo trae
+  `3000`).
+- Deja en `CORS_ORIGINS` la dirección del frontend
+  (`http://localhost:8000`, ya viene así).
+
+```powershell
+npm run start:dev
+```
+
+La clave de Gemini solo la usa el servidor. `server/.env` está ignorado por git.
+
+### 2. Frontend
+
+`index.html` tiene que servirse por HTTP para poder cargar
+`data/catalog.json` (no funciona abriéndolo con `file://`). Desde la raíz:
+
+```powershell
+python -m http.server 8000
+# o, sin caché del navegador:
+python scripts/serve.py 8000
+```
+
+Abre <http://localhost:8000>.
+
+En Windows, una vez configurado el backend, `./start.ps1` arranca las dos cosas
+y abre el navegador.
+
+## Preparar el catálogo (opcional)
+
+Solo si quieres rehacerlo. **Ojo:** `ingest_parfumo.py` sobrescribe
+`data/catalog.json` con perfumes solo de Parfumo, y estos pasos no garantizan
+obtener el mismo catálogo que hay publicado. Guarda una copia antes.
+
+### Parfumo
+
+Dataset:
+<https://www.kaggle.com/datasets/olgagmiufana1/parfumo-fragrance-dataset>
+(requiere cuenta de Kaggle). El CSV va en `data/parfumo_data.csv`.
+
+> Con la CLI de Kaggle:
 > ```powershell
 > kaggle datasets download -d olgagmiufana1/parfumo-fragrance-dataset -p data --unzip
 > ```
-
-### 2. Generar el catálogo
 
 ```powershell
 python scripts/ingest_parfumo.py
@@ -75,81 +154,66 @@ python scripts/ingest_parfumo.py
 
 Opciones:
 
-- `--min-votes 20` (default): descarta perfumes con menos de N valoraciones,
-  para evitar entradas pobres. Subir para más calidad / menos volumen.
+- `--min-votes 20` (por defecto): descarta perfumes con menos de N
+  valoraciones, salvo que traigan perfumistas y notas de salida y de fondo.
+  Subir para más calidad y menos volumen.
 - `--limit 5000`: corta tras N perfumes (útil para iterar rápido).
 - `--input PATH` / `--output PATH`: rutas alternativas.
 
-Salida típica:
+El `catalog.json` del repositorio está marcado con `min_votes: 0`, es decir,
+no se generó con el valor por defecto.
 
-```
-· Filas leídas       : 59325
-· Descartadas (votos): 39800
-· Descartadas (notas): 240
-· Conservadas        : 19285
-· Calculando similares_a (top-3) para 19285 perfumes…
-✓ Listo. 19285 perfumes · 11.4 MB
-```
+### Fragrantica
 
-### 3. (Opcional) Imágenes oficiales de perfumes
-
-`catalog.json` no incluye imágenes por defecto. Para añadirlas hay un script
-que las extrae de Parfumo (`og:image`):
+Dataset:
+<https://www.kaggle.com/datasets/olgagmiufana1/fragrantica-com-fragrance-dataset>
+(licencia CC BY-NC-SA). El CSV va en `data/fragrantica_dataset.csv` y no se
+incluye en el repositorio.
 
 ```powershell
-# Top 3000 por calidad (≈50 min a 1 req/s)
+python scripts/add_perfumes_from_dataset.py --dry-run
+python scripts/add_perfumes_from_dataset.py --write
+python scripts/fix_gender.py --write
+python scripts/dedupe_cross_source.py --write
+```
+
+Los tres scripts aceptan `--dry-run` para ver el resultado sin escribir.
+
+### Imágenes
+
+`ingest_parfumo.py` no añade imágenes. `fetch_images.py` las saca de Parfumo
+(`og:image`):
+
+```powershell
+# Los 3000 primeros sin imagen, por calidad (≈50 min a 1 petición/s)
 python scripts/fetch_images.py --limit 3000
 
-# Todo el catálogo (≈8-14 horas para 31k perfumes — overnight)
+# Todo lo que falte (varias horas)
 python scripts/fetch_images.py
 ```
 
-- Solo stdlib de Python ≥ 3.6 (sin pip install).
-- Es **resumible**: re-ejecutar salta lo que ya tiene imagen.
-- Checkpoint cada 100 perfumes — un Ctrl-C no rompe nada.
-- Sé respetuoso: no bajes `--delay` por debajo de 0.5s.
+- Solo librería estándar de Python (sin `pip install`).
+- Es **resumible**: al relanzarlo salta lo que ya tiene imagen.
+- Guarda el progreso cada 100 perfumes.
+- Sé respetuoso: no bajes `--delay` por debajo de 0.5 s.
 
-**Para ejecutar en otra máquina** (recomendado si tu equipo principal no
-puede dejarlo corriendo horas):
-
-1. Copia `scripts/fetch_images.py` + `data/catalog.json` a esa máquina.
-2. Asegúrate de tener Python ≥ 3.6.
-3. Ejecuta: `python fetch_images.py --catalog catalog.json --limit 3000`
-4. Cuando termine, copia el `catalog.json` actualizado de vuelta a
-   `data/catalog.json`.
-
-La UI muestra la imagen oficial cuando el campo `imagen` está poblado, y
-hace fallback al SVG estilizado cuando no.
-
-### 4. Servir la SPA
-
-`index.html` necesita servirse vía HTTP para poder hacer `fetch('data/catalog.json')`
-(no funciona abriéndolo con `file://`).
-
-```powershell
-python -m http.server 8000
-# luego abre http://localhost:8000
-```
-
-La primera vez te pedirá tu API key de **Google Gemini** (`AIza...`) para
-consultas al perfumista LLM. La consigues gratis en
-<https://aistudio.google.com/apikey>. Se guarda solo en `localStorage` y
-nunca viaja al repositorio.
-
-> Free tier de Gemini 2.5 Flash: 1.500 req/día — más que de sobra para uso
-> personal/portfolio.
+Para dejarlo corriendo en otra máquina, copia `scripts/fetch_images.py` y
+`data/catalog.json`, ejecuta `python fetch_images.py --catalog catalog.json` y
+trae de vuelta el `catalog.json` actualizado.
 
 ## Flujo de búsqueda
 
-1. **Prefiltro client-side** (en `index.html`):
-   - aplica filtros duros (familia, género, temporada, año)
-   - puntúa por keywords del query contra notas/acordes
-   - ordena por score + prior de calidad (rating × log(votos))
-   - toma top 80 candidatos
-2. **Llamada al LLM** con esos 80 candidatos.
-3. **Re-ranking** y selección de 3–5 finales con razonamiento.
+1. **Preselección en el navegador** (`index.html`):
+   - aplica los filtros (familia, género, temporada);
+   - puntúa por coincidencias de la consulta con notas y acordes, y por
+     calidad (valoración y número de votos);
+   - se queda con un máximo de 80 candidatos.
+2. **Backend**: recibe la consulta y los candidatos (`/api/recommendations/rank`)
+   y se los pasa a Gemini.
+3. **Gemini** elige, puntúa y razona hasta 8 recomendaciones.
 
-Sin prefiltro no cabría el catálogo de ~20k entradas en el contexto.
+Sin la preselección, mandar unos 44.600 perfumes en cada búsqueda no sería
+viable.
 
 ## Schema del catálogo
 
@@ -166,7 +230,7 @@ Sin prefiltro no cabría el catálogo de ~20k entradas en el contexto.
     "fondo":   ["ámbar gris", "cedro"]
   },
   "familia":   "amaderada",
-  "acordes":   ["amber", "sweet", "woody"],  // primeros 5 acordes Parfumo, lowercase
+  "acordes":   ["amber", "sweet", "woody"],  // primeros 5 acordes de la fuente (Parfumo o Fragrantica), en minúsculas
   "temporada": ["otoño", "invierno", "primavera"],
   "genero":    "unisex",
   "perfumistas": ["Francis Kurkdjian"],
@@ -180,5 +244,13 @@ Sin prefiltro no cabría el catálogo de ~20k entradas en el contexto.
 ## Licencia
 
 - Código: tuyo.
-- Dataset Parfumo: scraping de un sitio público (verifica las condiciones
-  de Parfumo para uso comercial; este proyecto asume uso personal/educativo).
+- Datos: `data/catalog.json` se genera a partir de dos datasets de Kaggle
+  publicados por olgagmiufana1, que no se incluyen en el repositorio y hay
+  que descargar aparte:
+  - [Parfumo Fragrance Dataset](https://www.kaggle.com/datasets/olgagmiufana1/parfumo-fragrance-dataset):
+    consulta su licencia en Kaggle.
+  - [Fragrantica.com Fragrance Dataset](https://www.kaggle.com/datasets/olgagmiufana1/fragrantica-com-fragrance-dataset),
+    con licencia CC BY-NC-SA.
+- Por la parte de Fragrantica, el catálogo incluido se distribuye con la
+  misma licencia, CC BY-NC-SA: solo para uso no comercial, citando la fuente
+  y compartiendo igual. Este proyecto es personal y educativo.

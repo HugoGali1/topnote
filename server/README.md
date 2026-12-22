@@ -1,8 +1,8 @@
 # Top Note · Backend (NestJS)
 
 Servidor NestJS para Top Note. Maneja autenticación (cookies httpOnly + JWT
-rotatorio), favoritos, historial, búsqueda semántica con embeddings y
-re-ranking con un LLM.
+rotatorio), favoritos, historial y re-ranking de recomendaciones con un LLM
+(Gemini).
 
 ## Arquitectura
 
@@ -11,8 +11,7 @@ re-ranking con un LLM.
    cookies              Auth (cookies + JWT)        · users
    httpOnly             Favorites / History         · refresh_tokens
    + X-CSRF-Token       Recommendations             · auth_tokens
-                            ├─► Embeddings          · favorites, history
-                            └─► Gemini (ranking)    · perfume_embeddings
+                            └─► Gemini (ranking)    · favorites, history
 ```
 
 ## Cómo funciona la sesión
