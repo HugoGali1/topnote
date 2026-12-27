@@ -29,6 +29,9 @@ producto: sale de `src/` y del catálogo completo. Se cambia la fuente, se
 ejecuta `npm run build` (o `build:catalog`) y se commitea el resultado: el
 despliegue no compila.
 
+`main` es producción: lo que llega a `main` se publica en
+`hugogaliana.com/topnote`. Cada cambio va antes en una rama con su preview.
+
 ## No leer enteros
 
 | Archivo | Cómo consultarlo |

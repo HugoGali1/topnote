@@ -163,6 +163,35 @@ test('límite: la sexta búsqueda en diez minutos se rechaza, por IP y por venta
   assert.equal((await call()).statusCode, 200);
 });
 
+/* ---------- RF-18: qué IP se toma ---------- */
+
+/* La IP no se ve desde fuera: se deduce de con quién comparte el límite. */
+const from = (ipHeaders) => call({ headers: { origin: 'https://hugogaliana.com', ...ipHeaders } });
+async function exhaust(ipHeaders) {
+  upstream = ranked([item('a')]);
+  for (let i = 0; i < 5; i++) assert.equal((await from(ipHeaders)).statusCode, 200);
+}
+
+test('con varias IP en x-forwarded-for se toma la primera', async () => {
+  await exhaust({ 'x-forwarded-for': ' 203.0.113.1 , 198.51.100.9' });
+  assert.equal((await from({ 'x-forwarded-for': '203.0.113.1, 198.51.100.77' })).statusCode, 429);
+  assert.equal((await from({ 'x-forwarded-for': '198.51.100.9' })).statusCode, 200);
+});
+
+test('x-forwarded-for manda sobre x-real-ip', async () => {
+  await exhaust({ 'x-forwarded-for': '203.0.113.1', 'x-real-ip': '198.51.100.9' });
+  assert.equal((await from({ 'x-real-ip': '203.0.113.1' })).statusCode, 429);
+  assert.equal((await from({ 'x-real-ip': '198.51.100.9' })).statusCode, 200);
+});
+
+for (const [name, xff] of [['falta', {}], ['está vacío', { 'x-forwarded-for': '' }]]) {
+  test(`si x-forwarded-for ${name}, se toma x-real-ip`, async () => {
+    await exhaust({ ...xff, 'x-real-ip': '198.51.100.9' });
+    assert.equal((await from({ 'x-real-ip': '198.51.100.9' })).statusCode, 429);
+    assert.equal((await from({ 'x-real-ip': '198.51.100.10' })).statusCode, 200);
+  });
+}
+
 /* ---------- RF-19 ---------- */
 
 for (const origin of ['https://ejemplo.invalid', 'https://hugogaliana.com.ejemplo.invalid', 'null', null]) {

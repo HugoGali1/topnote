@@ -1,0 +1,6 @@
+# Solo se sube lo que se publica: la web ya generada (public/), la función (api/)
+# y vercel.json. Todo lo demás queda fuera, incluido lo que se añada después.
+/*
+!public
+!api
+!vercel.json
