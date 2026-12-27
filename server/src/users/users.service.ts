@@ -34,11 +34,7 @@ export class UsersService {
     return this.repo.save(user);
   }
 
-  /**
-   * Sube la generacion de credenciales del usuario. Todo access token ya
-   * emitido lleva la generacion anterior en `tv` y deja de validar al instante.
-   */
-  async bumpTokenVersion(id: string): Promise<void> {
-    await this.repo.increment({ id }, 'tokenVersion', 1);
+  async markEmailVerified(id: string, at: Date): Promise<void> {
+    await this.repo.update({ id }, { emailVerifiedAt: at });
   }
 }

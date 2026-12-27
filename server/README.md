@@ -35,6 +35,13 @@ otro de la misma "familia". Si alguien presenta un refresh ya rotado, es que lo
 robó (el legítimo ya giró): se revoca la familia entera y ambas partes tienen
 que volver a iniciar sesión. Queda un `WARN` en el log del servidor.
 
+**Peticiones simultáneas.** Todo lo que abre, rota o cierra sesiones bloquea
+antes la fila del usuario, así que una renovación no se cuela en un «cerrar
+todas». Si dos llegan a la vez con el mismo refresh vivo, una rota y las demás
+reciben `409` sin credencial nueva y sin revocar nada; presentarlo después
+sigue contando como robo. No hay margen de tiempo. El front además hace cola
+entre pestañas (Web Locks, o un turno en `localStorage`).
+
 **Revocación de access tokens.** `users.token_version` va dentro del JWT como
 `tv`. Cambiar la contraseña, resetearla o cerrar todas las sesiones incrementa
 esa columna, y cualquier token emitido antes deja de validar al instante — sin
@@ -83,6 +90,13 @@ si distinguieran, servirían para enumerar qué emails están registrados.
 | POST   | `/history/bulk`             | JWT  | `{ inserted, entries }` |
 | DELETE | `/history`                  | JWT  | 204 |
 | POST   | `/recommendations/rank`     | —    | recomendaciones con razonamiento |
+
+La sesión vive en cookies compartidas entre pestañas y puede haber cambiado de
+cuenta sin que la petición lo sepa. Por eso las escrituras de favoritos e
+historial admiten `accountId` (opcional, UUID de la cuenta a la que van): en el
+cuerpo de `POST /favorites`, `POST /favorites/bulk`, `POST /history` y
+`POST /history/bulk`, y como `?accountId=` en `DELETE /favorites/:perfumeId`.
+Si no es la cuenta de la sesión, responden `409` y no guardan ni borran nada.
 
 ## Límites de peticiones
 
@@ -147,8 +161,10 @@ npm run start:dev
 node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"
 ```
 
-Las migraciones se aplican solas al arrancar (`RUN_MIGRATIONS=true`). Son
-idempotentes: sobre una base de datos que ya tenía las tablas no tocan nada.
+Las migraciones se aplican solas al arrancar (`RUN_MIGRATIONS=true`), una vez
+cada una. Sobre una base de datos que ya tenía las tablas, `BaselineSchema` no
+toca nada, pero `HistoryUniqueQuery` borra las consultas repetidas del
+historial (ver «Migraciones actuales»).
 
 La aplicación con cuentas se arranca aparte, desde la raíz del repositorio, con
 `npm ci` y `npm run start:full` (http://localhost:8000/topnote). Ese comando
@@ -182,6 +198,10 @@ Migraciones actuales:
 - `AuthHardening` — `email_verified_at` y `token_version` en `users`, más las
   tablas `refresh_tokens` y `auth_tokens`. Marca como verificadas las cuentas
   anteriores a la verificación, para no dejar fuera a quien ya estaba dentro.
+- `HistoryUniqueQuery` — una fila de historial por usuario y consulta. **Borra
+  datos:** en una base que tenga consultas repetidas deja solo la más reciente
+  de cada una antes de crear la restricción. Revertirla quita la restricción,
+  pero no recupera las borradas.
 
 ## Pruebas
 

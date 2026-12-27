@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Favorite } from './favorite.entity';
+import { withLiveUser } from '../common/with-live-user';
 
 @Injectable()
 export class FavoritesService {
@@ -19,11 +20,7 @@ export class FavoritesService {
   }
 
   async add(userId: string, perfumeId: string): Promise<void> {
-    // upsert-like: si ya existe lo ignoramos.
-    const existing = await this.repo.findOne({ where: { userId, perfumeId } });
-    if (existing) return;
-    const fav = this.repo.create({ userId, perfumeId });
-    await this.repo.save(fav);
+    await this.insertMissing(userId, [perfumeId]);
   }
 
   async remove(userId: string, perfumeId: string): Promise<void> {
@@ -31,24 +28,32 @@ export class FavoritesService {
   }
 
   /**
-   * Inserta en masa. Dedupica internamente y con la unique constraint de DB,
-   * así que es idempotente: llamar dos veces con los mismos ids no duplica.
+   * Inserta en masa. Es idempotente, también con dos llamadas a la vez.
    * Devuelve cuántos eran nuevos.
    */
   async bulkAdd(userId: string, perfumeIds: string[]): Promise<number> {
     const unique = Array.from(new Set(perfumeIds.filter(Boolean)));
     if (!unique.length) return 0;
+    return this.insertMissing(userId, unique);
+  }
 
-    const existing = await this.repo.find({
-      where: unique.map((perfumeId) => ({ userId, perfumeId })),
-      select: { perfumeId: true },
+  /**
+   * Lo que ya existe lo descarta la restricción única (usuario, perfume). Los
+   * ids van ordenados: cada inserción espera a las filas sin confirmar de otra
+   * y, en distinto orden, dos copias se interbloquearían.
+   */
+  private insertMissing(userId: string, perfumeIds: string[]): Promise<number> {
+    const sorted = [...perfumeIds].sort();
+    return withLiveUser(this.repo.manager, userId, async (em) => {
+      const result = await em.createQueryBuilder()
+        .insert()
+        .into(Favorite)
+        .values(sorted.map((perfumeId) => ({ userId, perfumeId })))
+        .orIgnore()
+        .returning('id')
+        .updateEntity(false)
+        .execute();
+      return (result.raw as unknown[]).length;
     });
-    const existingSet = new Set(existing.map((r) => r.perfumeId));
-    const toInsert = unique.filter((id) => !existingSet.has(id));
-    if (!toInsert.length) return 0;
-
-    const rows = toInsert.map((perfumeId) => this.repo.create({ userId, perfumeId }));
-    await this.repo.save(rows);
-    return rows.length;
   }
 }

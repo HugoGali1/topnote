@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Delete, Get, HttpCode, Patch, Post, Req, Res, UseGuards,
+  Body, ConflictException, Controller, Delete, Get, HttpCode, Patch, Post, Req, Res, UseGuards,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Throttle } from '@nestjs/throttler';
@@ -107,8 +107,9 @@ export class AuthController {
       return { user: result.user, csrfToken: result.tokens.csrfToken };
     } catch (err) {
       // Refresh inválido, caducado o reutilizado: la sesión se acabó, así que
-      // limpiamos las cookies para que el navegador deje de reintentar.
-      clearAuthCookies(res, this.cookies);
+      // limpiamos las cookies para que el navegador deje de reintentar. Si es
+      // que otra petición se ha adelantado (409), las suyas son las buenas.
+      if (!(err instanceof ConflictException)) clearAuthCookies(res, this.cookies);
       throw err;
     }
   }
@@ -160,7 +161,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ) {
     const { user: updated, tokens } =
-      await this.auth.updateProfile(user.id, dto, ctxOf(req));
+      await this.auth.updateProfile(user.id, user.tokenVersion, dto, ctxOf(req));
     // Si cambió la contraseña, su sesión quedó revocada: le entregamos cookies
     // nuevas en la misma respuesta para que no le eche de la app.
     if (tokens) this.applySession(res, tokens);

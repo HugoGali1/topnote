@@ -1,4 +1,4 @@
-import { IsObject, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsObject, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 
 export class AddHistoryDto {
   @IsString()
@@ -9,4 +9,9 @@ export class AddHistoryDto {
   @IsOptional()
   @IsObject()
   filters?: Record<string, unknown>;
+
+  /** Cuenta a la que va; si la sesión es de otra, no se guarda nada. */
+  @IsOptional()
+  @IsUUID()
+  accountId?: string;
 }

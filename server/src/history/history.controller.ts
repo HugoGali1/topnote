@@ -2,6 +2,7 @@ import {
   Body, Controller, Delete, Get, HttpCode, Post, Query, UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../common/jwt-auth.guard';
+import { assertSameAccount } from '../common/same-account';
 import { CurrentUser } from '../common/current-user.decorator';
 import type { RequestUser } from '../common/jwt.strategy';
 import { HistoryService } from './history.service';
@@ -25,6 +26,7 @@ export class HistoryController {
   @Post()
   @HttpCode(201)
   async add(@CurrentUser() user: RequestUser, @Body() dto: AddHistoryDto) {
+    assertSameAccount(user.id, dto.accountId);
     const entry = await this.history.add(user.id, dto);
     return { entry };
   }
@@ -32,6 +34,7 @@ export class HistoryController {
   @Post('bulk')
   @HttpCode(201)
   async bulk(@CurrentUser() user: RequestUser, @Body() dto: BulkHistoryDto) {
+    assertSameAccount(user.id, dto.accountId);
     const inserted = await this.history.bulkAdd(user.id, dto.entries);
     const entries = await this.history.list(user.id);
     return { inserted, entries };

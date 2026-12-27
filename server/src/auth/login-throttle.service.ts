@@ -38,7 +38,18 @@ export class LoginThrottleService {
     return left;
   }
 
-  registerFailure(email: string): void {
+  /**
+   * Apunta el intento como fallido antes de comprobar la contraseña y devuelve
+   * 0; si está bloqueado devuelve lo que queda y no apunta nada. Es síncrono, así
+   * que entre mirar y apuntar no se cuela otra petición. Un acierto lo borra.
+   */
+  reserve(email: string): number {
+    const wait = this.retryAfterMs(email);
+    if (!wait) this.registerFailure(email);
+    return wait;
+  }
+
+  private registerFailure(email: string): void {
     const key = email.toLowerCase();
     this.sweep();
     const a = this.attempts.get(key) ?? { failures: 0, lockedUntil: 0, last: 0 };

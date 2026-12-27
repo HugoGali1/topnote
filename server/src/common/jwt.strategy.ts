@@ -17,6 +17,7 @@ export interface RequestUser {
   email: string;
   name: string;
   emailVerified: boolean;
+  tokenVersion: number;
 }
 
 /**
@@ -71,6 +72,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       email: user.email,
       name: user.name,
       emailVerified: user.emailVerifiedAt != null,
+      tokenVersion: user.tokenVersion,
     };
   }
 }

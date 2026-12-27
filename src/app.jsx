@@ -419,33 +419,86 @@ const NO_REFRESH = __ACCOUNTS__
   ? new Set(['/auth/login', '/auth/signup', '/auth/refresh'])
   : null;
 
-/* Un solo refresco en vuelo: si tres peticiones caducan a la vez, comparten la
-   misma llamada en lugar de rotar el refresh token tres veces — lo que
-   dispararía la detección de reutilización del servidor y cerraría la sesión. */
+/* >>> renovacion: tests/session.test.mjs ejecuta este bloque */
+/* Un solo refresco a la vez. Dentro de la pestaña, las peticiones que caducan a
+   la vez comparten la misma llamada. Entre pestañas se hace cola: cada una
+   envía la cookie que dejó la anterior, y ninguna presenta una credencial ya
+   rotada, que el servidor tomaría por un robo. */
 let refreshInFlight = null;
+/* La aplicación lo define para vaciar la pantalla si la sesión ya no existe. */
+let onSessionLost = null;
+
+const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+function withTabLock(name, work) {
+  if (navigator.locks) return navigator.locks.request(name, work);
+  return withStorageLock(name + '.lock', work);
+}
+
+/* Sin Web Locks: un turno apuntado en localStorage, que caduca solo por si la
+   pestaña que lo tenía se cierra. No es del todo atómico. */
+async function withStorageLock(key, work) {
+  const me = Math.random().toString(36).slice(2);
+  /* Una marca que no es un turno, o que dura más que uno, cuenta como caducada. */
+  const holder = () => {
+    try {
+      const h = JSON.parse(localStorage.getItem(key));
+      return h && typeof h.me === 'string' && h.until - Date.now() <= 10000 ? h : null;
+    } catch (e) { return null; }
+  };
+  const deadline = Date.now() + 15000; // pasado este tiempo se sigue sin turno
+  try {
+    while (Date.now() < deadline) {
+      const held = holder();
+      if (!held || held.until < Date.now()) {
+        localStorage.setItem(key, JSON.stringify({ me, until: Date.now() + 10000 }));
+        await pause(40);
+        if (holder()?.me === me) break;
+      }
+      await pause(50);
+    }
+  } catch (e) { /* sin almacenamiento no hay turno: se sigue sin él */ }
+  try {
+    return await work();
+  } finally {
+    try { if (holder()?.me === me) localStorage.removeItem(key); } catch (e) { /* */ }
+  }
+}
+
+async function requestRefresh() {
+  try {
+    const headers = {};
+    const c = csrfToken();
+    if (c) headers['X-CSRF-Token'] = c;
+    const res = await fetch(`${API_BASE}/auth/refresh`, {
+      method: 'POST', headers, credentials: 'include',
+    });
+    /* Otra petición la ha renovado a la vez: sus cookies ya sirven. */
+    if (res.status === 409) { await pause(300); return true; }
+    if (!res.ok) {
+      forgetSession();
+      if (res.status === 401) {
+        endLocalSession();
+        if (onSessionLost) onSessionLost();
+      }
+      return false;
+    }
+    const data = await res.json().catch(() => null);
+    rememberCsrf(data && data.csrfToken);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 async function refreshSession() {
   if (!refreshInFlight) {
-    refreshInFlight = (async () => {
-      try {
-        const headers = {};
-        const c = csrfToken();
-        if (c) headers['X-CSRF-Token'] = c;
-        const res = await fetch(`${API_BASE}/auth/refresh`, {
-          method: 'POST', headers, credentials: 'include',
-        });
-        if (!res.ok) { forgetSession(); return false; }
-        const data = await res.json().catch(() => null);
-        rememberCsrf(data && data.csrfToken);
-        return true;
-      } catch (e) {
-        return false;
-      } finally {
-        refreshInFlight = null;
-      }
-    })();
+    refreshInFlight = withTabLock('topnote-refresh', requestRefresh)
+      .finally(() => { refreshInFlight = null; });
   }
   return refreshInFlight;
 }
+/* <<< renovacion */
 
 /** Pide el token CSRF al servidor. Solo necesario si la cookie no es legible. */
 async function ensureCsrf() {
@@ -510,10 +563,17 @@ async function api(path, { method = 'GET', body, _retry = true } = {}) {
 /* === Cuenta === */
 async function signupAccount({ name, email, password, gender }) {
   await ensureCsrf();
-  const data = await api('/auth/signup', {
-    method: 'POST',
-    body: { name, email, password, gender: gender ?? null },
-  });
+  claimGuest(email);
+  let data;
+  try {
+    data = await api('/auth/signup', {
+      method: 'POST',
+      body: { name, email, password, gender: gender ?? null },
+    });
+  } catch (err) {
+    dropClaim();
+    throw err;
+  }
   rememberCsrf(data.csrfToken);
   return data.user;
 }
@@ -542,15 +602,23 @@ async function apiUpdateProfile(patch) {
 async function apiDeleteAccount(password) {
   return api('/auth/account', { method: 'DELETE', body: { password } });
 }
+/* >>> salida: tests/session.test.mjs ejecuta este bloque */
+/** Si no se puede cerrar, lanza. Con 401 la sesión ya no valía. */
 async function logoutAccount() {
-  try { await api('/auth/logout', { method: 'POST' }); } catch (e) { /* da igual */ }
+  try {
+    await api('/auth/logout', { method: 'POST' });
+  } catch (err) {
+    if (err.status !== 401) throw err;
+  }
   forgetSession();
 }
-/** Cierra la sesión en todos los dispositivos y revoca los tokens vivos. */
+/** Cierra la sesión en todos los dispositivos y revoca los tokens vivos.
+    Si falla, lanza: no se puede dar por hecho. */
 async function logoutEverywhere() {
-  try { await api('/auth/logout-all', { method: 'POST' }); } catch (e) { /* */ }
+  await api('/auth/logout-all', { method: 'POST' });
   forgetSession();
 }
+/* <<< salida */
 
 /* === Contraseña olvidada === */
 async function apiForgotPassword(email) {
@@ -574,26 +642,256 @@ async function apiResendVerification(email) {
 
 /* === Favorites === */
 async function apiFavoritesList()             { const d = await api('/favorites'); return d.ids || []; }
-async function apiFavoritesAdd(perfumeId)     { return api('/favorites', { method: 'POST', body: { perfumeId } }); }
-async function apiFavoritesRemove(perfumeId)  {
-  return api(`/favorites/${encodeURIComponent(perfumeId)}`, { method: 'DELETE' });
+/* >>> envios: tests/session.test.mjs ejecuta este bloque */
+/* `accountId`: a quién creemos que va. Si la sesión es de otra cuenta, 409. */
+async function apiFavoritesAdd(perfumeId, accountId) {
+  return api('/favorites', { method: 'POST', body: { perfumeId, accountId } });
 }
-async function apiFavoritesBulk(perfumeIds) {
-  const d = await api('/favorites/bulk', { method: 'POST', body: { perfumeIds } });
+async function apiFavoritesRemove(perfumeId, accountId) {
+  return api(`/favorites/${encodeURIComponent(perfumeId)}?accountId=${encodeURIComponent(accountId)}`,
+    { method: 'DELETE' });
+}
+async function apiFavoritesBulk(perfumeIds, accountId) {
+  const d = await api('/favorites/bulk', { method: 'POST', body: { perfumeIds, accountId } });
   return { inserted: d.inserted || 0, ids: d.ids || [] };
 }
 
 /* === History === */
 async function apiHistoryList()               { const d = await api('/history?limit=10'); return d.entries || []; }
-async function apiHistoryAdd(query, filters)  {
-  const d = await api('/history', { method: 'POST', body: { query, filters: filters || undefined } });
+async function apiHistoryAdd(query, filters, accountId) {
+  const d = await api('/history', {
+    method: 'POST', body: { query, filters: filters || undefined, accountId },
+  });
   return d.entry;
 }
 async function apiHistoryClear()              { return api('/history', { method: 'DELETE' }); }
-async function apiHistoryBulk(entries) {
-  const d = await api('/history/bulk', { method: 'POST', body: { entries } });
+async function apiHistoryBulk(entries, accountId) {
+  const d = await api('/history/bulk', { method: 'POST', body: { entries, accountId } });
   return { inserted: d.inserted || 0, entries: d.entries || [] };
 }
+/* <<< envios */
+
+/* >>> cuenta-local: tests/session.test.mjs ejecuta este bloque */
+/* Qué hay en el navegador y de quién es. Favoritos e historial sin dueño son de
+   invitado; con OWNER_KEY son la copia de esa cuenta y se borran al salir.
+   PENDING_KEY guarda, por cuenta, lo que aún no se pudo copiar al registrarse:
+   solo se muestra y se copia a esa cuenta.
+   CLAIM_COOKIE dice para quién son las listas de invitado: {email} mientras se
+   registra; {id} si no se pudieron apartar en PENDING_KEY, y entonces no las ve
+   ni las recibe nadie más. Es una cookie porque cabe con localStorage lleno.
+   memoryOwner: cuenta que trabaja solo en memoria porque no se puede apuntar
+   aquí (almacenamiento lleno o bloqueado). */
+const OWNER_KEY = 'topnote.owner.v1';
+const PENDING_KEY = 'topnote.pending.v1';
+const CLAIM_COOKIE = 'topnote_claim';
+let memoryOwner = null;
+const memoryPending = {};
+
+function readLocal(key, fallback) {
+  try {
+    const v = localStorage.getItem(key);
+    return v ? JSON.parse(v) : fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+/** Dice si ha quedado guardado. */
+function writeLocal(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch (e) { return false; }
+}
+function removeLocal(key) {
+  try { localStorage.removeItem(key); } catch (e) { /* */ }
+}
+function readList(key) {
+  const v = readLocal(key, []);
+  return Array.isArray(v) ? v : [];
+}
+const localOwner = () => readLocal(OWNER_KEY, null);
+const ownsLocal = (userId) => (memoryOwner == null
+  ? localOwner() === userId
+  : memoryOwner === userId && localOwner() == null);
+const currentOwner = () => localOwner() ?? memoryOwner;
+
+function readClaim() {
+  try { return JSON.parse(readCookie(CLAIM_COOKIE)); } catch (e) { return null; }
+}
+function writeClaim(claim) {
+  try {
+    document.cookie = `${CLAIM_COOKIE}=${claim ? encodeURIComponent(JSON.stringify(claim)) : ''}`
+      + `; path=/; SameSite=Lax; max-age=${claim ? 31536000 : 0}`;
+  } catch (e) { /* */ }
+}
+const heldBy = () => readClaim()?.id ?? null;
+/** Antes de registrarse: si se recarga a medias, lo de invitado sigue siendo suyo. */
+function claimGuest(email) {
+  if (localOwner() == null && heldBy() == null) writeClaim({ email: email.trim().toLowerCase() });
+}
+function dropClaim() {
+  if (heldBy() == null) writeClaim(null);
+}
+
+/** Las listas guardadas son de quien está delante y se pueden escribir. */
+const canStoreLists = () => memoryOwner == null && heldBy() == null;
+const localList = (key) => (canStoreLists() ? readList(key) : []);
+function removeLists() {
+  removeLocal(STORAGE_KEYS.FAVORITES);
+  removeLocal(STORAGE_KEYS.HISTORY);
+}
+
+function pendingOf(userId) {
+  const mine = memoryPending[userId] || (readLocal(PENDING_KEY, null) || {})[userId] || {};
+  return { favorites: mine.favorites || [], history: mine.history || [] };
+}
+/** Dice si ha quedado guardado; si no, se queda en memoria. */
+function setPending(userId, next) {
+  const all = { ...readLocal(PENDING_KEY, {}) };
+  const some = !!next && (next.favorites.length > 0 || next.history.length > 0);
+  if (some) all[userId] = next;
+  else delete all[userId];
+  let stored = true;
+  if (Object.keys(all).length) stored = writeLocal(PENDING_KEY, all);
+  else removeLocal(PENDING_KEY);
+  if (stored) delete memoryPending[userId];
+  else memoryPending[userId] = next || { favorites: [], history: [] };
+  return stored;
+}
+function dropPendingFavorite(userId, id) {
+  const p = pendingOf(userId);
+  setPending(userId, { ...p, favorites: p.favorites.filter((f) => f !== id) });
+  if (heldBy() === userId) {
+    writeLocal(STORAGE_KEYS.FAVORITES, readList(STORAGE_KEYS.FAVORITES).filter((f) => f !== id));
+  }
+}
+/** La cuenta se ha borrado. */
+function forgetPending(userId) {
+  setPending(userId, null);
+  delete memoryPending[userId];
+  if (heldBy() === userId) { removeLists(); writeClaim(null); }
+}
+
+/** La sesión ha terminado: fuera lo de la cuenta. Lo de un invitado no se toca. */
+function endLocalSession() {
+  memoryOwner = null;
+  if (localOwner() == null) return;
+  removeLists();
+  removeLocal(OWNER_KEY);
+}
+
+/** Hay sesión de `userId`. `mode`: 'signup', 'login' o 'resume'. */
+function beginLocalSession(userId, mode, email) {
+  memoryOwner = null;
+  const owner = localOwner();
+  if (owner === userId) return;
+  const claim = readClaim();
+  /* Las listas están reservadas para otra cuenta: ni se tocan. */
+  if (owner == null && claim?.id && claim.id !== userId) {
+    memoryOwner = userId;
+    return;
+  }
+  /* Solo al registrarse se copia lo de invitado, y solo lo que no es de otra
+     cuenta. Al entrar en una que ya existe, se descarta. */
+  const takes = owner == null && (mode === 'signup' || claim?.id === userId
+    || (mode === 'resume' && !!claim?.email && claim.email === email?.toLowerCase()));
+  if (takes) {
+    const mine = pendingOf(userId);
+    const queries = new Set(mine.history.map((h) => h.query));
+    const stored = setPending(userId, {
+      favorites: [...new Set([...mine.favorites, ...readList(STORAGE_KEYS.FAVORITES)])],
+      history: [...mine.history,
+        ...readList(STORAGE_KEYS.HISTORY).filter((h) => !queries.has(h.query))],
+    });
+    /* Sin constancia de que se han apartado, los originales no se borran. */
+    if (!stored) {
+      writeClaim({ id: userId });
+      memoryOwner = userId;
+      return;
+    }
+  }
+  removeLists();
+  writeClaim(null);
+  if (!writeLocal(OWNER_KEY, userId)) {
+    removeLocal(OWNER_KEY);
+    memoryOwner = userId;
+  }
+}
+
+/** Lo de la cuenta más lo que todavía no se le ha podido copiar. */
+function mergeAccount(userId, favorites, history) {
+  const pending = pendingOf(userId);
+  const queries = new Set(history.map((h) => h.query));
+  return {
+    favorites: [...favorites, ...pending.favorites.filter((id) => !favorites.includes(id))],
+    history: [...history, ...pending.history.filter((h) => !queries.has(h.query))]
+      .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+      .slice(0, 10),
+  };
+}
+
+/** Copia a la cuenta lo pendiente. Repetirlo no duplica nada en el servidor. */
+async function copyPending(userId, remote) {
+  let copied = true;
+  const { favorites, history } = pendingOf(userId);
+  if (favorites.length && ownsLocal(userId)) {
+    try {
+      /* El servidor admite 500 por petición. */
+      for (let i = 0; i < favorites.length; i += 500) {
+        await remote.favoritesBulk(favorites.slice(i, i + 500), userId);
+      }
+      setPending(userId, { ...pendingOf(userId), favorites: [] });
+      if (heldBy() === userId) removeLocal(STORAGE_KEYS.FAVORITES);
+    } catch (e) {
+      copied = false;
+    }
+  }
+  if (history.length && ownsLocal(userId)) {
+    /* Primero la más antigua, para que la más reciente acabe arriba. */
+    const entries = history.filter((h) => h && h.query).reverse()
+      .map((h) => ({ query: h.query, filters: h.filters || undefined }));
+    try {
+      await remote.historyBulk(entries, userId);
+      setPending(userId, { ...pendingOf(userId), history: [] });
+      if (heldBy() === userId) removeLocal(STORAGE_KEYS.HISTORY);
+    } catch (e) {
+      copied = false;
+    }
+  }
+  /* El servidor lo tiene todo: se retiran los originales reservados. */
+  if (copied && ownsLocal(userId) && heldBy() === userId) {
+    removeLists();
+    writeClaim(null);
+    if (writeLocal(OWNER_KEY, userId)) memoryOwner = null;
+  }
+  return copied;
+}
+
+/** Copia lo pendiente, lee la cuenta y la guarda aquí. Devuelve null si
+    mientras tanto la sesión ha terminado o ha cambiado. */
+async function loadAccount(userId, remote) {
+  const copied = await copyPending(userId, remote);
+  let lists = null;
+  try {
+    lists = await Promise.all([remote.favoritesList(), remote.historyList()]);
+  } catch (e) {
+    /* sin respuesta: se queda lo que hubiera de esta cuenta */
+  }
+  if (!ownsLocal(userId)) return null;
+  const [favorites, history] = lists
+    || [localList(STORAGE_KEYS.FAVORITES), localList(STORAGE_KEYS.HISTORY)];
+  const view = mergeAccount(userId, favorites, history);
+  if (lists && canStoreLists()) {
+    writeLocal(STORAGE_KEYS.FAVORITES, view.favorites);
+    writeLocal(STORAGE_KEYS.HISTORY, view.history);
+  }
+  return { ...view, copied };
+}
+/* <<< cuenta-local */
+
+const ACCOUNT_API = __ACCOUNTS__ ? {
+  favoritesList: apiFavoritesList,
+  historyList: apiHistoryList,
+  favoritesBulk: apiFavoritesBulk,
+  historyBulk: apiHistoryBulk,
+} : null;
 
 /* === Recommendations (ranking con Claude) === */
 async function apiRankLLM(query, filters, candidates) {
@@ -1056,31 +1354,81 @@ function TopNote() {
     })();
   }, []);
 
+  /* --- Cuenta (solo en el modo completo) --- */
+
+  const showLocal = () => {
+    setFavorites(localList(STORAGE_KEYS.FAVORITES));
+    setHistory(localList(STORAGE_KEYS.HISTORY));
+  };
+
+  const clearAccount = () => {
+    endLocalSession();
+    setUser(null);
+    setProfileOpen(false);
+    setProfileMode(null);
+    showLocal();
+  };
+
+  const showAccount = async (userId) => {
+    const view = mergeAccount(
+      userId, localList(STORAGE_KEYS.FAVORITES), localList(STORAGE_KEYS.HISTORY));
+    setFavorites(view.favorites);
+    setHistory(view.history);
+    const data = await loadAccount(userId, ACCOUNT_API);
+    if (!data) return;
+    setFavorites(data.favorites);
+    setHistory(data.history);
+    if (!data.copied) {
+      setNotice({
+        kind: 'err',
+        text: 'No se ha podido copiar todo a tu cuenta. Se conserva en este navegador y se volverá a intentar.',
+      });
+    }
+  };
+
+  /* Al cargar, y cuando otra pestaña entra o sale de una cuenta. */
+  const syncSession = async () => {
+    if (!hasSession()) endLocalSession();
+    /* La copia de una cuenta no se enseña antes de preguntar si sigue la
+       sesión (sin respuesta del servidor, se enseña como hasta ahora). */
+    if (localOwner() == null) showLocal();
+    const session = await fetchCurrentUser();
+    if (!session) {
+      setUser(null);
+      showLocal();
+      return;
+    }
+    setUser(session);
+    beginLocalSession(session.id, 'resume', session.email);
+    await showAccount(session.id);
+  };
+
+  if (__ACCOUNTS__) useEffect(() => {
+    onSessionLost = clearAccount;
+    const onStorage = (e) => {
+      if (e.key !== OWNER_KEY && e.key !== null) return;
+      memoryOwner = null;
+      setUser(null);
+      setProfileOpen(false);
+      setProfileMode(null);
+      showLocal();
+      syncSession();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      onSessionLost = null;
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
   useEffect(() => {
     (async () => {
-      // 1) Carga local (siempre, así la UI no se vacía al recargar offline).
+      if (__ACCOUNTS__) return syncSession();
+      // Carga local (siempre, así la UI no se vacía al recargar offline).
       const localFavs = await loadStorage(STORAGE_KEYS.FAVORITES, []);
       const localHist = await loadStorage(STORAGE_KEYS.HISTORY, []);
       setFavorites(localFavs);
       setHistory(localHist);
-
-      // 2) Si hay sesión, hidrata usuario y datos del servidor.
-      if (!__ACCOUNTS__) return;
-      const session = await fetchCurrentUser();
-      if (!session) return;
-      setUser(session);
-      try {
-        const [favs, hist] = await Promise.all([
-          apiFavoritesList(),
-          apiHistoryList(),
-        ]);
-        setFavorites(favs);
-        setHistory(hist);
-        await saveStorage(STORAGE_KEYS.FAVORITES, favs);
-        await saveStorage(STORAGE_KEYS.HISTORY, hist);
-      } catch (e) {
-        /* si falla la red, nos quedamos con los locales */
-      }
     })();
   }, []);
 
@@ -1139,63 +1487,41 @@ function TopNote() {
     if (!__ACCOUNTS__) return;
     setUser(session);
     setAuthView(null);
-    try {
-      // Si fue signup y hay datos de invitado en local, los migramos al servidor
-      // antes de leerlos. Si fue login, los del servidor son la verdad.
-      if (mode === 'signup') {
-        const localFavs = await loadStorage(STORAGE_KEYS.FAVORITES, []);
-        const localHist = await loadStorage(STORAGE_KEYS.HISTORY, []);
-
-        if (Array.isArray(localFavs) && localFavs.length) {
-          try { await apiFavoritesBulk(localFavs); } catch (e) { console.warn('bulk favoritos:', e.message); }
-        }
-        if (Array.isArray(localHist) && localHist.length) {
-          // El backend ordena por fecha de inserción; subimos primero el más
-          // antiguo para que el más reciente (índice 0 local) acabe arriba.
-          const ordered = localHist.slice().reverse().map((h) => ({
-            query: h.query, filters: h.filters || undefined,
-          }));
-          try { await apiHistoryBulk(ordered); } catch (e) { console.warn('bulk historial:', e.message); }
-        }
-      }
-
-      const [favs, hist] = await Promise.all([
-        apiFavoritesList(),
-        apiHistoryList(),
-      ]);
-      setFavorites(favs);
-      setHistory(hist);
-      await saveStorage(STORAGE_KEYS.FAVORITES, favs);
-      await saveStorage(STORAGE_KEYS.HISTORY, hist);
-    } catch { /* fallback a locales */ }
+    beginLocalSession(session.id, mode, session.email);
+    await showAccount(session.id);
   };
+  /* >>> cierre: tests/session.test.mjs ejecuta este bloque */
   const onLogout = async () => {
     if (!__ACCOUNTS__) return;
-    await logoutAccount();
-    setUser(null);
-    setProfileOpen(false);
-    setProfileMode(null);
-    // Limpia favoritos/historial en pantalla: ahora muestran solo lo "local
-    // del invitado" — que es lo último persistido en localStorage.
-    const localFavs = await loadStorage(STORAGE_KEYS.FAVORITES, []);
-    const localHist = await loadStorage(STORAGE_KEYS.HISTORY, []);
-    setFavorites(localFavs);
-    setHistory(localHist);
+    try {
+      await logoutAccount();
+    } catch (err) {
+      setProfileOpen(false);
+      setNotice({ kind: 'err', text: 'No se ha podido cerrar la sesión. Sigues conectado; inténtalo de nuevo.' });
+      return;
+    }
+    clearAccount();
   };
+  /* <<< cierre */
 
   /* Revoca todas las sesiones del usuario, incluida esta. Útil si sospechas
      que alguien más tiene tu cuenta abierta en otro sitio. */
   const onLogoutAll = async () => {
     if (!__ACCOUNTS__) return;
-    await logoutEverywhere();
-    setUser(null);
-    setProfileOpen(false);
-    setProfileMode(null);
+    try {
+      await logoutEverywhere();
+    } catch (err) {
+      setProfileOpen(false);
+      if (err.status === 401) {
+        clearAccount();
+        setNotice({ kind: 'err', text: 'Tu sesión ya no era válida y no se han podido cerrar las demás. Inicia sesión y vuelve a intentarlo.' });
+      } else {
+        setNotice({ kind: 'err', text: 'No se han podido cerrar las sesiones. Sigues conectado; inténtalo de nuevo.' });
+      }
+      return;
+    }
+    clearAccount();
     setNotice({ kind: 'ok', text: 'Se han cerrado todas las sesiones abiertas.' });
-    const localFavs = await loadStorage(STORAGE_KEYS.FAVORITES, []);
-    const localHist = await loadStorage(STORAGE_KEYS.HISTORY, []);
-    setFavorites(localFavs);
-    setHistory(localHist);
   };
 
   const onProfileUpdated = (updatedUser) => {
@@ -1207,14 +1533,10 @@ function TopNote() {
   const onAccountDeleted = async () => {
     if (!__ACCOUNTS__) return;
     // Tras borrar la cuenta el servidor invalida todo. Limpia local y vuelve a invitado.
-    setProfileMode(null);
-    setProfileOpen(false);
-    await logoutAccount();
-    setUser(null);
-    setFavorites([]);
-    setHistory([]);
-    await saveStorage(STORAGE_KEYS.FAVORITES, []);
-    await saveStorage(STORAGE_KEYS.HISTORY, []);
+    forgetPending(user.id);
+    /* La cuenta ya no existe: se sale aunque esta llamada falle. */
+    try { await logoutAccount(); } catch (e) { forgetSession(); }
+    clearAccount();
   };
 
   // bloqueo de scroll cuando hay modal
@@ -1234,6 +1556,7 @@ function TopNote() {
     return () => window.removeEventListener('keydown', onKey);
   }, [detail]);
 
+  /* >>> busqueda: tests/session.test.mjs ejecuta este bloque */
   async function runQuery(q, f) {
     const baseF = f || filters;
     // Filtro implícito: si el usuario tiene gender en su perfil y no hay
@@ -1251,6 +1574,7 @@ function TopNote() {
     setResults([]);
     setView('results');
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    const owner = __ACCOUNTS__ ? currentOwner() : null;
 
     try {
       const recs = await getRecommendations(q, useF, CATALOG);
@@ -1259,10 +1583,10 @@ function TopNote() {
       // Si hay sesión, persistimos en el servidor (el server ya dedupa).
       // Tanto si hay sesión como si no, mantenemos copia local.
       let newHist;
-      if (__ACCOUNTS__ && user) {
+      if (__ACCOUNTS__ && user && ownsLocal(user.id)) {
         try {
-          await apiHistoryAdd(q, useF);
-          newHist = await apiHistoryList();
+          await apiHistoryAdd(q, useF, user.id);
+          newHist = mergeAccount(user.id, [], await apiHistoryList()).history;
         } catch {
           const entry = { query: q, filters: useF, timestamp: Date.now() };
           newHist = [entry, ...history.filter((h) => h.query !== q)].slice(0, 10);
@@ -1271,14 +1595,19 @@ function TopNote() {
         const entry = { query: q, filters: useF, timestamp: Date.now() };
         newHist = [entry, ...history.filter((h) => h.query !== q)].slice(0, 10);
       }
+      // Si mientras tanto se ha entrado o salido de una cuenta, este historial
+      // ya no es el de quien está delante.
+      if (__ACCOUNTS__ && currentOwner() !== owner) return;
       setHistory(newHist);
-      await saveStorage(STORAGE_KEYS.HISTORY, newHist);
+      if (!__ACCOUNTS__ || canStoreLists()) await saveStorage(STORAGE_KEYS.HISTORY, newHist);
     } catch (err) {
       setError(err.message || 'No se ha podido completar la consulta.');
     } finally {
       setLoading(false);
     }
   }
+
+  /* <<< busqueda */
 
   const onSubmit = () => {
     if (!query.trim() || loading) return;
@@ -1288,24 +1617,33 @@ function TopNote() {
 
   const onRetry = () => { if (lastQuery) runQuery(lastQuery, lastFilters); };
 
+  /* >>> favorito: tests/session.test.mjs ejecuta este bloque */
   const toggleFavorite = async (id) => {
+    if (__ACCOUNTS__ && user && !ownsLocal(user.id)) return;
     const isFav = favorites.includes(id);
     const newFavs = isFav ? favorites.filter((f) => f !== id) : [...favorites, id];
     setFavorites(newFavs);
-    await saveStorage(STORAGE_KEYS.FAVORITES, newFavs);
+    if (!__ACCOUNTS__ || canStoreLists()) await saveStorage(STORAGE_KEYS.FAVORITES, newFavs);
     // Sync con backend si hay sesión. Si falla, revertimos.
     if (__ACCOUNTS__ && user) {
       try {
-        if (isFav) await apiFavoritesRemove(id);
-        else       await apiFavoritesAdd(id);
+        if (isFav) {
+          await apiFavoritesRemove(id, user.id);
+          dropPendingFavorite(user.id, id);
+        } else {
+          await apiFavoritesAdd(id, user.id);
+        }
       } catch (err) {
+        if (!ownsLocal(user.id)) return;
         setFavorites(favorites);
-        await saveStorage(STORAGE_KEYS.FAVORITES, favorites);
+        if (canStoreLists()) await saveStorage(STORAGE_KEYS.FAVORITES, favorites);
         // eslint-disable-next-line no-console
         console.warn('No se ha podido sincronizar el favorito:', err.message);
       }
     }
   };
+
+  /* <<< favorito */
 
   const onCardOpen = (data) => setDetail(data);
   const onCloseDetail = () => setDetail(null);
@@ -1505,7 +1843,8 @@ function TopNote() {
               onDone={() => {
                 setResetToken(null);
                 // El reseteo revoca todas las sesiones: hay que volver a entrar.
-                setUser(null);
+                forgetSession();
+                clearAccount();
                 setNotice({ kind: 'ok', text: 'Contraseña cambiada. Inicia sesión con la nueva.' });
                 setAuthView('login');
               }}
@@ -2064,7 +2403,12 @@ function ThemeStyles() {
         letter-spacing: -0.003em;
       }
 
-${__ACCOUNTS__ ? `      /* Confirmación tras pedir el enlace de recuperación. */
+${__ACCOUNTS__ ? `      /* Una ventana de cuentas que no cabe se desplaza entera; si cabe, los
+         márgenes automáticos la dejan centrada como antes. */
+      .tn-auth-bg { overflow-y: auto; overscroll-behavior: contain; }
+      .tn-auth-bg > .tn-auth { margin-top: auto; margin-bottom: auto; }
+
+      /* Confirmación tras pedir el enlace de recuperación. */
       .tn-auth-ok {
         background: #E9F3EC; border: 1px solid #BEDCC7;
         color: #1F5B36;
@@ -2076,9 +2420,9 @@ ${__ACCOUNTS__ ? `      /* Confirmación tras pedir el enlace de recuperación. 
       .tn-auth-forgot { margin: -4px 0 0; text-align: right; }
       .tn-auth-forgot button {
         background: none; border: none; padding: 0; cursor: pointer;
-        font: inherit; font-size: 12.5px; color: var(--muted);
+        font: inherit; font-size: 12.5px; color: var(--ink-mute);
         text-decoration: underline; text-underline-offset: 3px;
-        transition: color 0.2s var(--ease);
+        transition: color 0.2s ease;
       }
       .tn-auth-forgot button:hover { color: var(--ink); }
 
@@ -2098,7 +2442,7 @@ ${__ACCOUNTS__ ? `      /* Confirmación tras pedir el enlace de recuperación. 
         background: #6B4B12; color: #fff; border: none;
         padding: 6px 14px; border-radius: 999px;
         font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer;
-        transition: opacity 0.2s var(--ease);
+        transition: opacity 0.2s ease;
       }
       .tn-verify-bar button:hover:not(:disabled) { opacity: 0.85; }
       .tn-verify-bar button:disabled { opacity: 0.5; cursor: default; }
@@ -2112,7 +2456,7 @@ ${__ACCOUNTS__ ? `      /* Confirmación tras pedir el enlace de recuperación. 
         padding: 12px 20px; border-radius: 999px;
         font-size: 13.5px; letter-spacing: -0.003em; text-align: center;
         box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
-        animation: tn-notice-in 0.32s var(--ease) both;
+        animation: tn-notice-in 0.32s ease both;
       }
       .tn-notice.ok  { background: #16233d; color: #fff; }
       .tn-notice.err { background: #8C2D14; color: #fff; }

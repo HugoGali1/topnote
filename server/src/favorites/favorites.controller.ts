@@ -1,7 +1,8 @@
 import {
-  Body, Controller, Delete, Get, HttpCode, Param, Post, UseGuards,
+  Body, Controller, Delete, Get, HttpCode, Param, Post, Query, UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../common/jwt-auth.guard';
+import { assertSameAccount } from '../common/same-account';
 import { CurrentUser } from '../common/current-user.decorator';
 import type { RequestUser } from '../common/jwt.strategy';
 import { FavoritesService } from './favorites.service';
@@ -22,6 +23,7 @@ export class FavoritesController {
   @Post()
   @HttpCode(201)
   async add(@CurrentUser() user: RequestUser, @Body() dto: AddFavoriteDto) {
+    assertSameAccount(user.id, dto.accountId);
     await this.favs.add(user.id, dto.perfumeId);
     return { ok: true };
   }
@@ -29,6 +31,7 @@ export class FavoritesController {
   @Post('bulk')
   @HttpCode(201)
   async bulk(@CurrentUser() user: RequestUser, @Body() dto: BulkFavoritesDto) {
+    assertSameAccount(user.id, dto.accountId);
     const inserted = await this.favs.bulkAdd(user.id, dto.perfumeIds);
     const ids = await this.favs.listIds(user.id);
     return { inserted, ids };
@@ -36,7 +39,12 @@ export class FavoritesController {
 
   @Delete(':perfumeId')
   @HttpCode(204)
-  async remove(@CurrentUser() user: RequestUser, @Param('perfumeId') perfumeId: string) {
+  async remove(
+    @CurrentUser() user: RequestUser,
+    @Param('perfumeId') perfumeId: string,
+    @Query('accountId') accountId?: string,
+  ) {
+    assertSameAccount(user.id, accountId);
     await this.favs.remove(user.id, perfumeId);
   }
 }

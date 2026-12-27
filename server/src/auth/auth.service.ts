@@ -5,11 +5,12 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { randomBytes } from 'crypto';
 import * as bcrypt from 'bcrypt';
 import { UsersService } from '../users/users.service';
 import { User } from '../users/user.entity';
+import { conflictOnDuplicate } from '../common/conflict';
 import { Favorite } from '../favorites/favorite.entity';
 import { HistoryEntry } from '../history/history.entity';
 import { MailService } from '../mail/mail.service';
@@ -18,6 +19,7 @@ import { LoginDto } from './dto/login.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import {
   TokensService, TokenContext, RefreshTokenReuseError, RefreshTokenInvalidError,
+  RefreshTokenConcurrentError,
 } from './tokens.service';
 import { LoginThrottleService } from './login-throttle.service';
 import type { JwtPayload } from '../common/jwt.strategy';
@@ -26,6 +28,7 @@ import { parseDuration } from '../common/duration';
 const BCRYPT_ROUNDS = 12;
 const VERIFY_TTL_MS = 24 * 3_600_000;   // 24 h
 const RESET_TTL_MS  = 3_600_000;        // 1 h
+const EMAIL_TAKEN = 'Ya existe una cuenta con ese email.';
 
 export interface PublicUser {
   id: string;
@@ -78,7 +81,7 @@ export class AuthService {
 
   async signup(dto: SignupDto, ctx: TokenContext): Promise<AuthResult> {
     const exists = await this.users.findByEmail(dto.email);
-    if (exists) throw new ConflictException('Ya existe una cuenta con ese email.');
+    if (exists) throw new ConflictException(EMAIL_TAKEN);
 
     const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
     const user = await this.users.create({
@@ -86,7 +89,7 @@ export class AuthService {
       name: dto.name,
       passwordHash,
       gender: dto.gender ?? null,
-    });
+    }).catch(conflictOnDuplicate(EMAIL_TAKEN));
 
     await this.sendVerification(user);
 
@@ -97,7 +100,9 @@ export class AuthService {
   }
 
   async login(dto: LoginDto, ctx: TokenContext): Promise<AuthResult> {
-    const lockMs = this.loginThrottle.retryAfterMs(dto.email);
+    // El intento se apunta antes de comprobar nada: con muchos a la vez, solo
+    // se comprueban los que caben antes del bloqueo.
+    const lockMs = this.loginThrottle.reserve(dto.email);
     if (lockMs > 0) {
       throw new ForbiddenException(
         `Demasiados intentos fallidos. Vuelve a probar en ${Math.ceil(lockMs / 1000)} s.`,
@@ -109,15 +114,15 @@ export class AuthService {
       // Comparacion de pega para que un email inexistente tarde lo mismo que
       // uno real: si no, el tiempo de respuesta delata que cuentas existen.
       await bcrypt.compare(dto.password, DUMMY_HASH);
-      this.loginThrottle.registerFailure(dto.email);
       throw new UnauthorizedException('Credenciales no válidas.');
     }
 
     const ok = await bcrypt.compare(dto.password, user.passwordHash);
     if (!ok) {
-      this.loginThrottle.registerFailure(dto.email);
       throw new UnauthorizedException('Credenciales no válidas.');
     }
+
+    this.loginThrottle.registerSuccess(dto.email);
 
     if (this.requireVerification && !user.emailVerifiedAt) {
       throw new ForbiddenException(
@@ -125,7 +130,6 @@ export class AuthService {
       );
     }
 
-    this.loginThrottle.registerSuccess(dto.email);
     return this.startSession(user, ctx);
   }
 
@@ -136,9 +140,7 @@ export class AuthService {
    */
   async refreshSession(rawRefresh: string, ctx: TokenContext): Promise<AuthResult> {
     try {
-      const { userId, issued } = await this.tokens.rotate(rawRefresh, ctx);
-      const user = await this.users.findById(userId);
-      if (!user) throw new UnauthorizedException();
+      const { user, issued } = await this.tokens.rotate(rawRefresh, ctx);
 
       return {
         user: this.toPublicUser(user),
@@ -151,6 +153,9 @@ export class AuthService {
         },
       };
     } catch (err) {
+      if (err instanceof RefreshTokenConcurrentError) {
+        throw new ConflictException(err.message);
+      }
       if (err instanceof RefreshTokenReuseError) {
         throw new UnauthorizedException(
           'Sesión invalidada por seguridad. Vuelve a iniciar sesión.',
@@ -169,8 +174,10 @@ export class AuthService {
 
   /** Cierra todas las sesiones e invalida tambien los access tokens vivos. */
   async logoutAll(userId: string): Promise<void> {
-    await this.tokens.revokeAllForUser(userId);
-    await this.users.bumpTokenVersion(userId);
+    await this.tokens.withUserLock(userId, async (em) => {
+      await this.tokens.revokeAllForUser(userId, em);
+      await em.increment(User, { id: userId }, 'tokenVersion', 1);
+    });
   }
 
   async listSessions(userId: string) {
@@ -195,12 +202,13 @@ export class AuthService {
   }
 
   /**
-   * Devuelve `reauth: true` cuando el cambio invalido la sesion (contrasena
-   * nueva), para que el controlador reemita cookies en vez de dejar al usuario
-   * con un token que su propio cambio acaba de revocar.
+   * Devuelve `tokens` cuando el cambio invalido la sesion (contrasena nueva),
+   * para que el controlador reemita cookies en vez de dejar al usuario con un
+   * token que su propio cambio acaba de revocar. `tokenVersion` es la del
+   * access token de la peticion.
    */
   async updateProfile(
-    userId: string, dto: UpdateProfileDto, ctx: TokenContext,
+    userId: string, tokenVersion: number, dto: UpdateProfileDto, ctx: TokenContext,
   ): Promise<{ user: PublicUser; tokens: SessionTokens | null }> {
     const user = await this.users.findById(userId);
     if (!user) throw new UnauthorizedException();
@@ -225,34 +233,43 @@ export class AuthService {
     if (wantsEmail) {
       const existing = await this.users.findByEmail(dto.email!);
       if (existing && existing.id !== userId) {
-        throw new ConflictException('Ya existe una cuenta con ese email.');
+        throw new ConflictException(EMAIL_TAKEN);
       }
-      user.email = dto.email!.toLowerCase();
-      // Email nuevo = email sin verificar; hay que probar que tambien es suyo.
-      user.emailVerifiedAt = null;
     }
-    if (wantsName) user.name = dto.name!.trim();
-    if (wantsPassword) {
-      user.passwordHash = await bcrypt.hash(dto.newPassword!, BCRYPT_ROUNDS);
-      // Cambiar contrasena echa a todas las demas sesiones, que es justo lo que
-      // esperas si la cambias porque crees que te la han robado.
-      user.tokenVersion += 1;
-    }
-    if (wantsGender) user.gender = dto.gender ?? null;
+    const passwordHash = wantsPassword
+      ? await bcrypt.hash(dto.newPassword!, BCRYPT_ROUNDS) : null;
 
-    const saved = await this.users.save(user);
-
-    let tokens: SessionTokens | null = null;
-    if (wantsPassword) {
-      await this.tokens.revokeAllForUser(userId);
-      await this.mail.sendPasswordChangedEmail(saved.email, saved.name);
-      // Su propia sesion acaba de quedar revocada: le damos uno nuevo para no
+    const { saved, issued } = await this.tokens.withUserLock(userId, async (em, locked) => {
+      // Mientras se comprobaba, «cerrar todas» u otro cambio han podido revocar
+      // esta peticion. Se escribe sobre la fila recien leida, no sobre la vieja.
+      if (!locked || locked.tokenVersion !== tokenVersion) {
+        throw new UnauthorizedException('Sesión revocada. Vuelve a iniciar sesión.');
+      }
+      if (wantsEmail) {
+        locked.email = dto.email!.toLowerCase();
+        // Email nuevo = email sin verificar; hay que probar que tambien es suyo.
+        locked.emailVerifiedAt = null;
+      }
+      if (wantsName) locked.name = dto.name!.trim();
+      if (wantsGender) locked.gender = dto.gender ?? null;
+      if (passwordHash) {
+        locked.passwordHash = passwordHash;
+        // Cambiar contrasena echa a todas las demas sesiones, que es justo lo
+        // que esperas si la cambias porque crees que te la han robado.
+        locked.tokenVersion += 1;
+      }
+      const row = await em.save(locked).catch(conflictOnDuplicate(EMAIL_TAKEN));
+      if (!passwordHash) return { saved: row, issued: null };
+      await this.tokens.revokeAllForUser(userId, em);
+      // Su propia sesion acaba de quedar revocada: le damos una nueva para no
       // echarle de la app por cambiar la contrasena desde dentro.
-      tokens = (await this.startSession(saved, ctx)).tokens;
-    }
+      return { saved: row, issued: await this.startSession(row, ctx, em) };
+    });
+
+    if (wantsPassword) await this.mail.sendPasswordChangedEmail(saved.email, saved.name);
     if (wantsEmail) await this.sendVerification(saved);
 
-    return { user: this.toPublicUser(saved), tokens };
+    return { user: this.toPublicUser(saved), tokens: issued?.tokens ?? null };
   }
 
   async deleteAccount(userId: string, password: string): Promise<void> {
@@ -264,6 +281,7 @@ export class AuthService {
     // Cascada manual en transaccion (no usamos FKs porque los entities no las
     // declaran). Las tablas de tokens se limpian por user_id en crudo.
     await this.dataSource.transaction(async (em) => {
+      await em.findOne(User, { where: { id: userId }, lock: { mode: 'pessimistic_write' } });
       await em.delete(Favorite, { userId });
       await em.delete(HistoryEntry, { userId });
       await em.query('DELETE FROM refresh_tokens WHERE user_id = $1', [userId]);
@@ -286,7 +304,8 @@ export class AuthService {
 
     if (!user.emailVerifiedAt) {
       user.emailVerifiedAt = new Date();
-      await this.users.save(user);
+      // Solo esta columna: guardar la fila entera podría deshacer otro cambio.
+      await this.users.markEmailVerified(userId, user.emailVerifiedAt);
     }
     return this.toPublicUser(user);
   }
@@ -327,20 +346,20 @@ export class AuthService {
     if (!userId) {
       throw new BadRequestException('Enlace de reseteo no válido, usado o caducado.');
     }
-    const user = await this.users.findById(userId);
-    if (!user) throw new BadRequestException('Enlace de reseteo no válido.');
-
-    user.passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
-    user.tokenVersion += 1;
-    if (!user.emailVerifiedAt) {
+    const passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+    const user = await this.tokens.withUserLock(userId, async (em, locked) => {
+      if (!locked) throw new BadRequestException('Enlace de reseteo no válido.');
+      locked.passwordHash = passwordHash;
+      locked.tokenVersion += 1;
       // Abrir el enlace prueba que controla el buzon, asi que damos el email
       // por verificado de paso.
-      user.emailVerifiedAt = new Date();
-    }
-    await this.users.save(user);
-    // Quien pide un reset suele haber perdido el control de la cuenta: al
-    // completarlo se cierra todo lo que hubiera abierto.
-    await this.tokens.revokeAllForUser(user.id);
+      locked.emailVerifiedAt ??= new Date();
+      const saved = await em.save(locked);
+      // Quien pide un reset suele haber perdido el control de la cuenta: al
+      // completarlo se cierra todo lo que hubiera abierto.
+      await this.tokens.revokeAllForUser(userId, em);
+      return saved;
+    });
     await this.mail.sendPasswordChangedEmail(user.email, user.name);
   }
 
@@ -349,8 +368,20 @@ export class AuthService {
      ============================================================ */
 
   /** Login/signup correctos: familia de refresh nueva + access token nuevo. */
-  private async startSession(user: User, ctx: TokenContext): Promise<AuthResult> {
-    const issued = await this.tokens.issueRefresh(user.id, ctx);
+  private async startSession(
+    user: User, ctx: TokenContext, em?: EntityManager,
+  ): Promise<AuthResult> {
+    if (!em) {
+      return this.tokens.withUserLock(user.id, (locked, current) => {
+        // La contraseña se ha comprobado antes de coger el turno: si ha
+        // cambiado entretanto, esta entrada ya no vale.
+        if (!current || current.passwordHash !== user.passwordHash) {
+          throw new UnauthorizedException('Credenciales no válidas.');
+        }
+        return this.startSession(current, ctx, locked);
+      });
+    }
+    const issued = await this.tokens.issueRefresh(user.id, ctx, undefined, em);
     return {
       user: this.toPublicUser(user),
       tokens: {

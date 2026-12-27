@@ -1,8 +1,9 @@
 import {
-  Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn,
+  Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, Unique,
 } from 'typeorm';
 
 @Entity('history')
+@Unique('UQ_history_user_query', ['userId', 'query'])
 export class HistoryEntry {
   @PrimaryGeneratedColumn('uuid')
   id!: string;

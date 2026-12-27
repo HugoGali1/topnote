@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import {
-  ArrayMaxSize, IsArray, IsObject, IsOptional, IsString,
+  ArrayMaxSize, IsArray, IsObject, IsOptional, IsString, IsUUID,
   MaxLength, MinLength, ValidateNested,
 } from 'class-validator';
 
@@ -21,4 +21,9 @@ export class BulkHistoryDto {
   @ValidateNested({ each: true })
   @Type(() => HistoryEntryInputDto)
   entries!: HistoryEntryInputDto[];
+
+  /** Cuenta a la que van; si la sesión es de otra, no se guarda nada. */
+  @IsOptional()
+  @IsUUID()
+  accountId?: string;
 }
