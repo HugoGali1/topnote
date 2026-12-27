@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Top Note — Encuentra tu aroma</title>
+  <meta name="description" content="Buscador de fragancias con IA: describe lo que buscas con tus palabras y te recomienda entre 5.000 perfumes, con razones. Demo de Hugo Galiana.">
+  <link rel="canonical" href="https://hugogaliana.com/topnote">
+  <meta name="theme-color" content="#FFFFFF">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Top Note — Encuentra tu aroma">
+  <meta property="og:description" content="Buscador de fragancias con IA: describe lo que buscas con tus palabras y te recomienda entre 5.000 perfumes, con razones.">
+  <meta property="og:url" content="https://hugogaliana.com/topnote">
+  <meta property="og:site_name" content="Hugo Galiana">
+  <meta property="og:locale" content="es_ES">
+  <meta property="og:image" content="https://hugogaliana.com/assets/shot-topnote.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1600">
+  <meta property="og:image:height" content="800">
+  <meta property="og:image:alt" content="Buscador de fragancias Top Note con busqueda en lenguaje natural">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/png" href="/topnote/assets/logo.png" />
+  <link rel="apple-touch-icon" href="/topnote/assets/logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500;1,600;1,700&display=swap" rel="stylesheet">
+  <!-- El JSX ya no se compila en el navegador. Babel standalone eran 2,87 MB
+       descargados y ejecutados en cada visita solo para traducir JSX; ahora la
+       traduccion se hace una vez, al construir, y lo que se sirve es app.js.
+       Fuente legible en src/app.jsx; se reconstruye con `npm run build`.
+       Los cuatro guiones van diferidos: conservan el orden entre ellos y dejan
+       de bloquear el pintado de la pantalla de carga. -->
+  <script defer crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script defer crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <!-- Three.js UMD (r147 — última versión con build no-ESM). Expone window.THREE. -->
+  <script defer src="https://unpkg.com/three@0.147.0/build/three.min.js"></script>
+  <!-- Framer Motion UMD — expone window.Motion (motion, AnimatePresence, useInView…) -->
+  <script defer src="https://cdn.jsdelivr.net/npm/framer-motion@11.11.17/dist/framer-motion.js"></script>
+  <script defer src="/topnote/app.js?v=__APP_VERSION__"></script>
+  <style>
+    html, body { background: #FFFFFF; margin: 0; padding: 0; min-height: 100vh; font-family: "Geist", system-ui, sans-serif; }
+    #root { min-height: 100vh; }
+    .__boot { position: fixed; inset: 0; z-index: 9999; background: #FFFFFF; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; color: #6B7480; font: 500 16px/1.2 "Geist", system-ui, sans-serif; letter-spacing: normal; text-transform: none; }
+    .__bl { position: relative; width: 150px; height: 150px; flex: none; }
+    .__bl img { position: absolute; inset: 0; width: 100%; height: 100%; mix-blend-mode: multiply; filter: brightness(1.01); display: block; }
+    .__bg { opacity: .16; filter: grayscale(1) brightness(1.01); }
+    .__bf { clip-path: inset(68% 0 0 0); }
+    .__bw { font-family: "Playfair Display", Georgia, serif; font-size: 26px; line-height: 32px; font-weight: 500; color: #0B0F19; letter-spacing: -0.005em; margin: -6px 0 0; }
+    .__bw em { font-style: italic; color: #1B4D6E; }
+    .__bp { font-size: 13px; line-height: 16px; font-weight: 500; font-variant-numeric: tabular-nums; margin: -10px 0 0; }
+  </style>
+</head>
+<body>
+<div id="root">
+  <div class="__boot" role="progressbar" aria-label="Cargando el catálogo" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+    <div class="__bl"><img class="__bg" src="/topnote/assets/logo.png" alt="" aria-hidden="true" /><img class="__bf" src="/topnote/assets/logo.png" alt="" aria-hidden="true" /></div>
+    <div class="__bw">Top <em>Note</em></div>
+    <div class="__bp" aria-hidden="true"><span class="__bv">0</span> %</div>
+  </div>
+</div>
+
+<script>
+/* Carga inicial: el logo se llena como un frasco. La pantalla de React usa el
+   mismo dibujo; ambas leen este estado. __bootSet(p): p de 0 a 1, null sin cifra. */
+(function () {
+  var T = 0, S = 0, N = 0, V = -1, L = 0, R = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function draw() {
+    var b = document.querySelector('.__boot'), f, v, t, q = '0 100%', i, x, n, a = R ? 0 : 2.2, ph = performance.now() / 260;
+    if (!b) return 0;
+    f = b.querySelector('.__bf'); v = b.querySelector('.__bv'); t = b.querySelector('.__bp');
+    if (!f || !v || !t) return 0;
+    var y = 72 - (.08 + .92 * S) * 51; /* el dibujo ocupa del 21 % al 72 % del alto */
+    for (i = 0; i <= 24; i++) { x = i / 24; q += ',' + x * 100 + '% ' + (y + Math.sin(x * 7.54 + ph) * a) + '%'; }
+    f.style.clipPath = 'polygon(' + q + ',100% 100%)';
+    n = Math.round(S * 100);
+    t.hidden = !!N;
+    v.textContent = n;
+    if (N) b.removeAttribute('aria-valuenow');
+    else if (V < 0 || Math.abs(n - V) >= 10 || n === 99) { V = n; b.setAttribute('aria-valuenow', n); }
+    return 1;
+  }
+  function loop() {
+    S += (T - S) * .12; if (T - S < .001) S = T;
+    L = draw() ? requestAnimationFrame(loop) : 0;
+  }
+  function start() { if (R) draw(); else if (!L) L = requestAnimationFrame(loop); }
+  window.__bootSet = function (p) {
+    if (p == null) N = 1; else { N = 0; if (p > T) T = p; if (R) S = Math.floor(T * 4) / 4; }
+    start();
+  };
+  window.__bootDraw = start;
+  start();
+})();
+</script>
+
+<script>
+  /* ============================================================
+     POLYFILLS — para correr el artifact en navegador estándar
+     ============================================================ */
+  // window.storage es API específica de Claude artifacts. Usamos localStorage como backend.
+  window.storage = {
+    async getItem(k)    { return localStorage.getItem(k); },
+    async setItem(k, v) { localStorage.setItem(k, v); },
+    async removeItem(k) { localStorage.removeItem(k); }
+  };
+
+  // La clave de Gemini vive en el servidor, nunca en el navegador: el front
+  // habla con /api/recommendations/rank, que hace de proxy y aplica el limite
+  // de uso de la demo. Aqui vivia ademas un window.claude.complete que apuntaba
+  // a /api/gemini -- resto de cuando esto era un artifact de Claude. Ni esa
+  // ruta existe ni app.jsx la llamaba: fuera.
+  // Versiones antiguas guardaban la clave en el navegador. Se limpian.
+  try {
+    localStorage.removeItem('topnote.gemini_key');
+    localStorage.removeItem('topnote.anthropic_key');
+  } catch (e) { /* localStorage puede estar bloqueado */ }
+
+  // Reset desde consola: resetTopNote()
+  window.resetTopNote = function () {
+    localStorage.removeItem('topnote.gemini_key');
+    localStorage.removeItem('topnote.anthropic_key');   // legacy
+    localStorage.removeItem('topnote.favorites.v1');
+    localStorage.removeItem('topnote.history.v1');
+    location.reload();
+  };
+</script>
+
+<!-- la aplicacion entra por /topnote/app.js, diferida desde la cabecera -->
+
+<!-- solo-publico -->
+<!-- Vercel Web Analytics y Speed Insights: las rutas /_vercel/* las sirve la
+     plataforma, asi que en local devuelven 404 sin consecuencias. -->
+<script defer src="/_vercel/insights/script.js"></script>
+<script defer src="/_vercel/speed-insights/script.js"></script>
+<!-- /solo-publico -->
+
+</body>
+</html>

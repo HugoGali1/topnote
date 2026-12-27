@@ -1,0 +1,4 @@
+# Lo publicado se compara byte a byte con su fuente: sin conversión de finales de línea.
+src/** text eol=lf
+src/assets/** -text
+public/topnote/** -text

@@ -1,201 +1,4 @@
-<!doctype html>
-<html lang="es">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Top Note — Encuentra tu aroma</title>
-  <link rel="icon" type="image/png" href="assets/logo.png" />
-  <link rel="apple-touch-icon" href="assets/logo.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500;1,600;1,700&display=swap" rel="stylesheet">
-  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-  <script src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
-  <!-- Three.js UMD (r147 — última versión con build no-ESM). Expone window.THREE. -->
-  <script src="https://unpkg.com/three@0.147.0/build/three.min.js"></script>
-  <!-- Framer Motion UMD — expone window.Motion (motion, AnimatePresence, useInView…) -->
-  <script src="https://cdn.jsdelivr.net/npm/framer-motion@11.11.17/dist/framer-motion.js"></script>
-  <style>
-    html, body { background: #FFFFFF; margin: 0; padding: 0; min-height: 100vh; font-family: "Geist", system-ui, sans-serif; }
-    #root { min-height: 100vh; }
-    .__boot {
-      min-height: 100vh; display: flex; flex-direction: column;
-      align-items: center; justify-content: center;
-      color: #6B7480; font-weight: 500;
-      gap: 18px;
-    }
-    .__boot img {
-      width: 110px; height: auto; display: block;
-      opacity: 0.95;
-      animation: __bootbreathe 2.6s ease-in-out infinite;
-    }
-    .__boot .__bw {
-      font-family: "Playfair Display", Georgia, serif;
-      font-size: 26px; font-weight: 500; color: #0B0F19;
-      letter-spacing: -0.005em;
-      margin-top: -6px;
-    }
-    .__boot .__bw em { font-style: italic; color: #1B4D6E; }
-    .__boot span {
-      display: inline-flex; align-items: center; gap: 10px;
-      font-size: 11.5px; letter-spacing: 0.16em; text-transform: uppercase;
-      color: #6B7480;
-    }
-    .__boot span::before {
-      content: ""; width: 7px; height: 7px; border-radius: 50%;
-      background: #4FB5E8; box-shadow: 0 0 0 4px rgba(79,181,232,0.18);
-      animation: __bootping 1.8s infinite;
-    }
-    @keyframes __bootping {
-      0% { box-shadow: 0 0 0 0 rgba(79,181,232,0.5); }
-      70% { box-shadow: 0 0 0 9px rgba(79,181,232,0); }
-      100% { box-shadow: 0 0 0 0 rgba(79,181,232,0); }
-    }
-    @keyframes __bootbreathe {
-      0%, 100% { opacity: 0.7; transform: scale(0.98); }
-      50%      { opacity: 1;   transform: scale(1); }
-    }
-  </style>
-</head>
-<body>
-<div id="root">
-  <div class="__boot">
-    <img src="assets/logo.png" alt="" aria-hidden="true" />
-    <div class="__bw">Top <em>Note</em></div>
-    <span>cargando</span>
-  </div>
-</div>
-
-<script>
-  /* ============================================================
-     POLYFILLS — para correr el artifact en navegador estándar
-     ============================================================ */
-  // window.storage es API específica de Claude artifacts. Usamos localStorage como backend.
-  window.storage = {
-    async getItem(k)    { return localStorage.getItem(k); },
-    async setItem(k, v) { localStorage.setItem(k, v); },
-    async removeItem(k) { localStorage.removeItem(k); }
-  };
-
-  // Llamamos a Google Gemini directamente desde el navegador. CORS habilitado
-  // por Google. La key se guarda en localStorage y solo viaja a Google.
-  window.claude = {
-    async complete(prompt, options) {
-      // Limpieza de migración: si quedaba clave antigua de Anthropic, fuera.
-      if (localStorage.getItem('topnote.anthropic_key')) {
-        localStorage.removeItem('topnote.anthropic_key');
-      }
-      options = options || {};
-
-      let apiKey = localStorage.getItem('topnote.gemini_key');
-      if (!apiKey) {
-        apiKey = window.prompt(
-          'Top Note — Introduce tu API key de Google Gemini (AIza...)\n\n' +
-          'Consíguela gratis en https://aistudio.google.com/apikey\n' +
-          'Se guarda solo en este navegador y se envía únicamente a generativelanguage.googleapis.com.'
-        );
-        if (!apiKey || !apiKey.trim()) {
-          throw new Error('Se requiere una API key de Gemini para consultar al perfumista.');
-        }
-        localStorage.setItem('topnote.gemini_key', apiKey.trim());
-      }
-
-      const model = 'gemini-2.5-flash';
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-      const generationConfig = {
-        maxOutputTokens: options.maxOutputTokens || 16384,
-        responseMimeType: 'application/json',
-        // Desactivamos el "thinking" de Gemini 2.5. Los tokens de razonamiento
-        // interno cuentan contra maxOutputTokens y truncaban la salida JSON.
-        // Para ranking sobre 80 candidatos no necesitamos chain-of-thought.
-        thinkingConfig: { thinkingBudget: 0 }
-      };
-      if (options.responseSchema) generationConfig.responseSchema = options.responseSchema;
-      const body = JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig
-      });
-
-      // Reintento con backoff exponencial para 503 (modelo sobrecargado) y
-      // errores transitorios de red. No reintenta en 4xx (problema del cliente).
-      const backoffsMs = [1200, 3500, 8000];
-      let res = null;
-      let lastErr = null;
-      for (let attempt = 0; attempt <= backoffsMs.length; attempt++) {
-        try {
-          res = await fetch(endpoint, {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              'x-goog-api-key': apiKey.trim()
-            },
-            body
-          });
-        } catch (e) {
-          lastErr = e;
-          if (attempt < backoffsMs.length) {
-            await new Promise((r) => setTimeout(r, backoffsMs[attempt]));
-            continue;
-          }
-          throw new Error('No se ha podido contactar con la API de Gemini. Comprueba tu conexión.');
-        }
-        if (res.ok) break;
-        // Estados transitorios -> reintentar
-        if ((res.status === 503 || res.status === 502 || res.status === 504)
-            && attempt < backoffsMs.length) {
-          await new Promise((r) => setTimeout(r, backoffsMs[attempt]));
-          continue;
-        }
-        break;
-      }
-      if (!res) throw lastErr || new Error('Sin respuesta de Gemini.');
-      if (!res.ok) {
-        const txt = await res.text().catch(() => '');
-        if (res.status === 400 && /API_KEY/i.test(txt)) {
-          localStorage.removeItem('topnote.gemini_key');
-          throw new Error('API key inválida. Recarga la página para reintroducirla.');
-        }
-        if (res.status === 401 || res.status === 403) {
-          localStorage.removeItem('topnote.gemini_key');
-          throw new Error('API key sin permisos. Recarga la página para reintroducirla.');
-        }
-        if (res.status === 429) {
-          throw new Error('Cuota gratuita agotada (o demasiadas req/min). Inténtalo en unos minutos.');
-        }
-        if (res.status === 503) {
-          throw new Error('Gemini está sobrecargado ahora mismo (lo intenté 4 veces). Espera 1-2 min y reintenta.');
-        }
-        throw new Error('La API ha respondido con error ' + res.status + '. ' + txt.slice(0, 160));
-      }
-      const data = await res.json();
-      const cand = data && data.candidates && data.candidates[0];
-      const text = cand && cand.content && cand.content.parts &&
-                   cand.content.parts[0] && cand.content.parts[0].text;
-      if (!text) {
-        const fr = cand && cand.finishReason;
-        throw new Error('Respuesta inesperada de Gemini' + (fr ? ` (finishReason: ${fr})` : '') + '.');
-      }
-      if (cand.finishReason && cand.finishReason !== 'STOP') {
-        // Truncado a mitad: avisamos pero devolvemos lo que haya por si es parseable.
-        console.warn('[Gemini] respuesta no terminó limpia. finishReason=', cand.finishReason);
-      }
-      return text;
-    }
-  };
-
-  // Reset desde consola: resetTopNote()
-  window.resetTopNote = function () {
-    localStorage.removeItem('topnote.gemini_key');
-    localStorage.removeItem('topnote.anthropic_key');   // legacy
-    localStorage.removeItem('topnote.favorites.v1');
-    localStorage.removeItem('topnote.history.v1');
-    location.reload();
-  };
-</script>
-
-<script type="text/babel" data-presets="react">
-const { useState, useEffect, useRef, useMemo } = React;
+const { useState, useEffect, useLayoutEffect, useRef, useMemo, useId } = React;
 
 /* ============================================================
    FRAMER MOTION — helpers de animación on-scroll
@@ -425,7 +228,51 @@ const Clock = (p) => __ic(<><circle cx="12" cy="12" r="10"/><polyline points="12
    Generado por scripts/ingest_parfumo.py · ver README.md
    ============================================================ */
 let CATALOG = [];   /* poblado en runtime desde data/catalog.json */
-const CATALOG_PATH = 'data/catalog.json';
+const CATALOG_PATH = '/topnote/data/catalog.json';
+/* Tamaño sin comprimir de data/catalog.json (el servidor lo manda comprimido y
+   sin Content-Length). Mide el avance de la carga; se calcula al compilar, con
+   el catálogo de cada modo. */
+const CATALOG_BYTES = __CATALOG_BYTES__;   /* lo pone scripts/build_app.mjs */
+
+/* Lee el catálogo por partes y avisa del avance a la pantalla de carga del
+   HTML (window.__bootSet, sin pasar por React). Sin lectura por partes, carga
+   igual y sin cifra. Nunca pasa del 99 % hasta que el catálogo está listo. */
+async function fetchCatalog() {
+  const res = await fetch(CATALOG_PATH, { cache: 'default' });
+  if (!res.ok) throw new Error(`HTTP ${res.status} al cargar el catálogo.`);
+  const setBoot = window.__bootSet;
+  if (!res.body || !res.body.getReader) {
+    if (setBoot) setBoot(null);
+    return res.json();
+  }
+  const reader = res.body.getReader();
+  const parts = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    got += value.length;
+    if (setBoot) setBoot(Math.min(0.99, got / CATALOG_BYTES));
+  }
+  return JSON.parse(await new Blob(parts).text());
+}
+
+/* Pantalla de carga: mismo marcado que el del HTML inicial (index.html). */
+function BootScreen() {
+  useLayoutEffect(() => { if (window.__bootDraw) window.__bootDraw(); }, []);
+  return (
+    <div className="__boot" role="progressbar" aria-label="Cargando el catálogo"
+         aria-valuemin={0} aria-valuemax={100} aria-valuenow={0}>
+      <div className="__bl">
+        <img className="__bg" src="/topnote/assets/logo.png" alt="" aria-hidden="true" />
+        <img className="__bf" src="/topnote/assets/logo.png" alt="" aria-hidden="true" />
+      </div>
+      <div className="__bw">Top <em>Note</em></div>
+      <div className="__bp" aria-hidden="true"><span className="__bv">0</span> %</div>
+    </div>
+  );
+}
 
 /* ============================================================
    CONSTANTES UI
@@ -456,7 +303,13 @@ const STORAGE_KEYS = {
 };
 
 /* Base del API NestJS. Si cambias el puerto del back, actualízalo aquí. */
-const API_BASE = 'http://localhost:3001/api';
+/* MODOS
+   __ACCOUNTS__ lo sustituye scripts/build_app.mjs al compilar:
+   - false (público): sin cuentas. Favoritos e historial viven en localStorage y
+     la única llamada al servidor es /recommendations/rank. El código de cuentas
+     se elimina del app.js.
+   - true (completo): con cuentas, contra el backend NestJS de server/. */
+const API_BASE = __ACCOUNTS__ ? 'http://localhost:3001/api' : '/api';
 
 const FAMILIA_LABELS = {
   amaderada: 'Amaderada',
@@ -562,7 +415,9 @@ class ApiError extends Error {
 
 /* Endpoints que no deben disparar un intento de refresco: un 401 en ellos
    significa "credenciales malas", no "token caducado". */
-const NO_REFRESH = new Set(['/auth/login', '/auth/signup', '/auth/refresh']);
+const NO_REFRESH = __ACCOUNTS__
+  ? new Set(['/auth/login', '/auth/signup', '/auth/refresh'])
+  : null;
 
 /* Un solo refresco en vuelo: si tres peticiones caducan a la vez, comparten la
    misma llamada en lugar de rotar el refresh token tres veces — lo que
@@ -603,8 +458,10 @@ async function ensureCsrf() {
 
 async function api(path, { method = 'GET', body, _retry = true } = {}) {
   const headers = { 'Content-Type': 'application/json' };
-  const c = csrfToken();
-  if (c) headers['X-CSRF-Token'] = c;
+  if (__ACCOUNTS__) {
+    const c = csrfToken();
+    if (c) headers['X-CSRF-Token'] = c;
+  }
 
   let res;
   try {
@@ -612,19 +469,21 @@ async function api(path, { method = 'GET', body, _retry = true } = {}) {
       method,
       headers,
       // Sin esto el navegador ni manda ni guarda las cookies de sesión.
-      credentials: 'include',
+      credentials: __ACCOUNTS__ ? 'include' : 'same-origin',
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch (err) {
     throw new ApiError(
-      'No se ha podido contactar con el servidor. ¿Está arrancado en :3001?',
+      __ACCOUNTS__
+        ? 'No se ha podido contactar con el servidor. ¿Está arrancado en :3001?'
+        : 'No se ha podido contactar con el servidor. ¿Está arrancado en :3000?',
       0, 'network',
     );
   }
 
   // El access token dura 15 min. Cuando caduca, lo renovamos con el refresh y
   // reintentamos una sola vez — el usuario no se entera de nada.
-  if (res.status === 401 && _retry && !NO_REFRESH.has(path)) {
+  if (__ACCOUNTS__ && res.status === 401 && _retry && !NO_REFRESH.has(path)) {
     if (await refreshSession()) {
       return api(path, { method, body, _retry: false });
     }
@@ -692,7 +551,6 @@ async function logoutEverywhere() {
   try { await api('/auth/logout-all', { method: 'POST' }); } catch (e) { /* */ }
   forgetSession();
 }
-async function apiListSessions() { return api('/auth/sessions'); }
 
 /* === Contraseña olvidada === */
 async function apiForgotPassword(email) {
@@ -1166,12 +1024,12 @@ function TopNote() {
   const [showFilters, setShowFilters] = useState(false);
   const [user, setUser] = useState(null);          // sesión activa o null
   const [authView, setAuthView] = useState(null);  // 'login' | 'signup' | 'forgot' | null
-  const [profileOpen, setProfileOpen] = useState(false);
-  const [profileMode, setProfileMode] = useState(null); // 'edit' | 'delete' | null
   // Token de reseteo que llega en la URL del correo (?reset_token=…)
   const [resetToken, setResetToken] = useState(null);
   // Aviso efímero arriba del todo: { kind: 'ok' | 'err', text }
   const [notice, setNotice] = useState(null);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [profileMode, setProfileMode] = useState(null); // 'edit' | 'delete' | null
 
   // Carga del catálogo Parfumo
   const [catalogState, setCatalogState] = useState({ status: 'loading', error: null, count: 0 });
@@ -1179,9 +1037,7 @@ function TopNote() {
   useEffect(() => {
     (async () => {
       try {
-        const res = await fetch(CATALOG_PATH, { cache: 'no-cache' });
-        if (!res.ok) throw new Error(`HTTP ${res.status} al cargar el catálogo.`);
-        const data = await res.json();
+        const data = await fetchCatalog();
         const arr = Array.isArray(data) ? data : data.perfumes;
         if (!Array.isArray(arr) || arr.length === 0) {
           throw new Error('El catálogo está vacío. Ejecuta scripts/ingest_parfumo.py.');
@@ -1208,7 +1064,8 @@ function TopNote() {
       setFavorites(localFavs);
       setHistory(localHist);
 
-      // 2) Si hay token guardado, intenta hidratar usuario y datos del servidor.
+      // 2) Si hay sesión, hidrata usuario y datos del servidor.
+      if (!__ACCOUNTS__) return;
       const session = await fetchCurrentUser();
       if (!session) return;
       setUser(session);
@@ -1231,6 +1088,7 @@ function TopNote() {
      nada más leerlos: no queremos que un token quede en el historial del
      navegador, en el título de una pestaña compartida ni en un Referer. */
   useEffect(() => {
+    if (!__ACCOUNTS__) return;
     const params = new URLSearchParams(window.location.search);
     const verifyTok = params.get('verify_token');
     const resetTok  = params.get('reset_token');
@@ -1278,6 +1136,7 @@ function TopNote() {
   }, [authView, profileOpen, profileMode]);
 
   const onAuthSuccess = async (session, mode) => {
+    if (!__ACCOUNTS__) return;
     setUser(session);
     setAuthView(null);
     try {
@@ -1311,6 +1170,7 @@ function TopNote() {
     } catch { /* fallback a locales */ }
   };
   const onLogout = async () => {
+    if (!__ACCOUNTS__) return;
     await logoutAccount();
     setUser(null);
     setProfileOpen(false);
@@ -1326,6 +1186,7 @@ function TopNote() {
   /* Revoca todas las sesiones del usuario, incluida esta. Útil si sospechas
      que alguien más tiene tu cuenta abierta en otro sitio. */
   const onLogoutAll = async () => {
+    if (!__ACCOUNTS__) return;
     await logoutEverywhere();
     setUser(null);
     setProfileOpen(false);
@@ -1338,11 +1199,13 @@ function TopNote() {
   };
 
   const onProfileUpdated = (updatedUser) => {
+    if (!__ACCOUNTS__) return;
     setUser(updatedUser);
     setProfileMode(null);
   };
 
   const onAccountDeleted = async () => {
+    if (!__ACCOUNTS__) return;
     // Tras borrar la cuenta el servidor invalida todo. Limpia local y vuelve a invitado.
     setProfileMode(null);
     setProfileOpen(false);
@@ -1396,7 +1259,7 @@ function TopNote() {
       // Si hay sesión, persistimos en el servidor (el server ya dedupa).
       // Tanto si hay sesión como si no, mantenemos copia local.
       let newHist;
-      if (user) {
+      if (__ACCOUNTS__ && user) {
         try {
           await apiHistoryAdd(q, useF);
           newHist = await apiHistoryList();
@@ -1431,7 +1294,7 @@ function TopNote() {
     setFavorites(newFavs);
     await saveStorage(STORAGE_KEYS.FAVORITES, newFavs);
     // Sync con backend si hay sesión. Si falla, revertimos.
-    if (user) {
+    if (__ACCOUNTS__ && user) {
       try {
         if (isFav) await apiFavoritesRemove(id);
         else       await apiFavoritesAdd(id);
@@ -1464,11 +1327,7 @@ function TopNote() {
     return (
       <div style={{ background: 'var(--bg)', color: 'var(--ink)', minHeight: '100vh' }}>
         <ThemeStyles />
-        <div className="__boot" style={{ minHeight: '100vh' }}>
-          <img src="assets/logo.png" alt="" aria-hidden="true" />
-          <div className="__bw">Top <em>Note</em></div>
-          <span>cargando catálogo</span>
-        </div>
+        <BootScreen />
       </div>
     );
   }
@@ -1478,7 +1337,7 @@ function TopNote() {
       <div style={{ background: 'var(--bg)', color: 'var(--ink)', minHeight: '100vh' }}>
         <ThemeStyles />
         <main className="tn-main" style={{ padding: '80px 40px 120px' }}>
-          <img src="assets/logo.png" alt="Top Note"
+          <img src="/topnote/assets/logo.png" alt="Top Note"
                style={{ width: 120, height: 'auto', display: 'block', marginBottom: 24 }} />
           <h1 style={{ fontSize: 36, marginBottom: 16, letterSpacing: '-0.02em' }}>No se ha podido cargar el catálogo</h1>
           <p style={{ color: 'var(--ink-mute)', fontSize: 16, marginBottom: 28, maxWidth: 640 }}>
@@ -1525,17 +1384,21 @@ function TopNote() {
         onDeleteAccount={() => { setProfileOpen(false); setProfileMode('delete'); }}
       />
 
-      {notice && (
-        <div className={'tn-notice ' + (notice.kind === 'err' ? 'err' : 'ok')} role="status">
-          {notice.text}
-        </div>
-      )}
+      {__ACCOUNTS__ && (
+        <>
+        {notice && (
+          <div className={'tn-notice ' + (notice.kind === 'err' ? 'err' : 'ok')} role="status">
+            {notice.text}
+          </div>
+        )}
 
-      {user && !user.emailVerified && (
-        <VerifyEmailBar
-          email={user.email}
-          onNotice={setNotice}
-        />
+        {user && !user.emailVerified && (
+          <VerifyEmailBar
+            email={user.email}
+            onNotice={setNotice}
+          />
+        )}
+        </>
       )}
 
       <ViewSwitch viewKey={view}>
@@ -1604,7 +1467,7 @@ function TopNote() {
       </AnimatePresenceModal>
 
       <AnimatePresenceModal>
-        {authView && (
+        {__ACCOUNTS__ && authView && (
           <AuthModal
             mode={authView}
             setMode={setAuthView}
@@ -1615,7 +1478,7 @@ function TopNote() {
       </AnimatePresenceModal>
 
       <AnimatePresenceModal>
-        {user && profileMode === 'edit' && (
+        {__ACCOUNTS__ && user && profileMode === 'edit' && (
           <EditProfileModal
             user={user}
             onSaved={onProfileUpdated}
@@ -1625,7 +1488,7 @@ function TopNote() {
       </AnimatePresenceModal>
 
       <AnimatePresenceModal>
-        {user && profileMode === 'delete' && (
+        {__ACCOUNTS__ && user && profileMode === 'delete' && (
           <DeleteAccountModal
             user={user}
             onDeleted={onAccountDeleted}
@@ -1634,23 +1497,31 @@ function TopNote() {
         )}
       </AnimatePresenceModal>
 
-      <AnimatePresenceModal>
-        {resetToken && (
-          <ResetPasswordModal
-            token={resetToken}
-            onDone={() => {
-              setResetToken(null);
-              // El reseteo revoca todas las sesiones: hay que volver a entrar.
-              setUser(null);
-              setNotice({ kind: 'ok', text: 'Contraseña cambiada. Inicia sesión con la nueva.' });
-              setAuthView('login');
-            }}
-            onClose={() => setResetToken(null)}
-          />
-        )}
-      </AnimatePresenceModal>
+      {__ACCOUNTS__ && (
+        <AnimatePresenceModal>
+          {resetToken && (
+            <ResetPasswordModal
+              token={resetToken}
+              onDone={() => {
+                setResetToken(null);
+                // El reseteo revoca todas las sesiones: hay que volver a entrar.
+                setUser(null);
+                setNotice({ kind: 'ok', text: 'Contraseña cambiada. Inicia sesión con la nueva.' });
+                setAuthView('login');
+              }}
+              onClose={() => setResetToken(null)}
+            />
+          )}
+        </AnimatePresenceModal>
+      )}
     </div>
   );
+}
+
+/** AnimatePresence opcional para el modal: si la librería no carga, render directo. */
+function AnimatePresenceModal({ children }) {
+  if (!AnimatePresence) return <>{children}</>;
+  return <AnimatePresence>{children}</AnimatePresence>;
 }
 
 /* ============================================================
@@ -1746,7 +1617,7 @@ function ResetPasswordModal({ token, onDone, onClose }) {
         </button>
 
         <div className="tn-auth-head">
-          <img src="assets/logo.png" alt="" aria-hidden="true" className="tn-auth-logo" />
+          <img src="/topnote/assets/logo.png" alt="" aria-hidden="true" className="tn-auth-logo" />
           <h2 className="tn-auth-title">Elige una <em>contraseña.</em></h2>
           <p className="tn-auth-sub">
             Al guardarla se cerrarán todas las sesiones abiertas de tu cuenta.
@@ -1798,12 +1669,6 @@ function ResetPasswordModal({ token, onDone, onClose }) {
       </PanelEl>
     </BgEl>
   );
-}
-
-/** AnimatePresence opcional para el modal: si la librería no carga, render directo. */
-function AnimatePresenceModal({ children }) {
-  if (!AnimatePresence) return <>{children}</>;
-  return <AnimatePresence>{children}</AnimatePresence>;
 }
 
 /* ============================================================
@@ -2199,7 +2064,7 @@ function ThemeStyles() {
         letter-spacing: -0.003em;
       }
 
-      /* Confirmación tras pedir el enlace de recuperación. */
+${__ACCOUNTS__ ? `      /* Confirmación tras pedir el enlace de recuperación. */
       .tn-auth-ok {
         background: #E9F3EC; border: 1px solid #BEDCC7;
         color: #1F5B36;
@@ -2259,7 +2124,7 @@ function ThemeStyles() {
         .tn-notice { animation: none; }
       }
 
-      .tn-auth-submit {
+` : ''}      .tn-auth-submit {
         margin-top: 4px;
         display: inline-flex; align-items: center; justify-content: center; gap: 8px;
         padding: 13px 20px; border-radius: 999px;
@@ -2432,26 +2297,33 @@ function ThemeStyles() {
         position: relative; min-width: 0;
       }
 
-      .tn-pill {
-        display: inline-flex; align-items: center; gap: 9px;
-        padding: 5px 13px 5px 9px; border-radius: 999px;
-        background: var(--bg-soft);
-        border: 1px solid var(--hairline);
-        font-size: 11.5px;
-        color: var(--ink-soft);
-        font-weight: 500;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        width: fit-content; align-self: flex-start;
+      .tn-folio {
+        display: flex; align-items: baseline; gap: 10px;
+        width: 100%; max-width: 420px;
       }
-      .tn-pill .dot {
-        width: 7px; height: 7px; border-radius: 50%; background: var(--blue);
-        animation: tn-ping 1.8s infinite;
+      .tn-folio-l {
+        font-family: var(--font-serif); font-style: italic;
+        font-size: 19px; color: var(--blue-deep); white-space: nowrap;
       }
-      @keyframes tn-ping {
-        0% { box-shadow: 0 0 0 0 rgba(79,181,232,0.5); }
-        70% { box-shadow: 0 0 0 9px rgba(79,181,232,0); }
-        100% { box-shadow: 0 0 0 0 rgba(79,181,232,0); }
+      .tn-folio-dots {
+        flex: 1; min-width: 20px; height: 6px;
+        align-self: flex-end; margin-bottom: 5px;
+        background: radial-gradient(circle, var(--ink-faint) 1.1px, transparent 1.6px) 0 50% / 7px 6px repeat-x;
+        clip-path: inset(0 100% 0 0);
+      }
+      .tn-folio.go .tn-folio-dots { animation: tn-folio-in 1s cubic-bezier(.22,1,.36,1) .1s forwards; }
+      @keyframes tn-folio-in { to { clip-path: inset(0 0 0 0); } }
+      .tn-folio-n {
+        font-feature-settings: "tnum"; font-weight: 500;
+        color: var(--ink-soft); white-space: nowrap;
+      }
+      .tn-sr {
+        position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+        overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .tn-folio-dots { clip-path: none; }
+        .tn-folio.go .tn-folio-dots { animation: none; }
       }
       .tn-title {
         font-family: var(--font-sans);
@@ -2535,7 +2407,16 @@ function ThemeStyles() {
       .tn-bottle-3d {
         position: relative; z-index: 1;
         width: 100%; height: 100%;
-        cursor: crosshair;
+        touch-action: pan-y;
+      }
+      .tn-bottle-3d > div { width: 100%; height: 100%; }
+      .tn-mist-btn {
+        position: absolute; inset: 0; z-index: 2;
+        background: none; border: 0; padding: 0; margin: 0;
+        pointer-events: none;
+      }
+      .tn-mist-btn:focus-visible {
+        outline: 2px solid var(--blue-press); outline-offset: -6px;
       }
       .tn-bottle-3d canvas {
         display: block;
@@ -2834,20 +2715,15 @@ function ThemeStyles() {
         background: rgba(255,255,255,0.94);
         -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
         border: 1px solid rgba(255,255,255,0.6);
-        border-radius: 999px; padding: 5px 11px 5px 7px;
-        display: inline-flex; align-items: center; gap: 7px;
+        border-radius: 999px; padding: 5px 11px;
+        display: inline-flex; align-items: center;
         font-size: 12px; font-weight: 600;
         letter-spacing: 0;
         font-variant-numeric: tabular-nums;
         color: var(--ink);
         box-shadow: var(--shadow-1);
       }
-      .tn-badge .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--blue); }
       .tn-badge.top { background: var(--ink); color: #fff; border-color: rgba(255,255,255,0.1); }
-      .tn-badge.top .dot {
-        background: var(--blue);
-        box-shadow: 0 0 0 3px var(--blue-glow);
-      }
 
       .tn-heart {
         position: absolute; right: 14px; top: 14px; z-index: 3;
@@ -2917,6 +2793,7 @@ function ThemeStyles() {
 
       /* ─── Spray search loader ──────────────────────────────── */
       .tn-spray-loader {
+        position: relative;
         margin: 64px auto 88px;
         display: flex; flex-direction: column;
         align-items: center; gap: 28px;
@@ -2924,9 +2801,9 @@ function ThemeStyles() {
       }
       .tn-spray-svg {
         width: 280px; height: 280px;
-        max-width: 70vw;
-        filter: drop-shadow(0 18px 30px rgba(79,181,232,0.18))
-                drop-shadow(0 4px 8px rgba(11,15,25,0.06));
+        max-width: 70vw; max-height: 70vw;
+        overflow: visible;
+        filter: drop-shadow(0 10px 14px rgba(11,15,25,0.07));
       }
       .tn-spray-text {
         font-family: var(--font-serif);
@@ -2934,14 +2811,18 @@ function ThemeStyles() {
         font-size: 16px;
         letter-spacing: -0.005em;
         color: var(--ink-mute);
-        animation: tn-spray-textfade 1.8s ease-in-out infinite;
+        min-height: 24px;
+        text-align: center;
+        opacity: 0.95;
+        transition: opacity 0.35s ease, filter 0.35s ease;
       }
-      @keyframes tn-spray-textfade {
-        0%, 100% { opacity: 0.55; }
-        50%      { opacity: 1; }
+      .tn-spray-text.is-swap { opacity: 0; filter: blur(3px); }
+      .tn-sr-only {
+        position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+        overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
       }
       @media (prefers-reduced-motion: reduce) {
-        .tn-spray-text { animation: none; opacity: 1; }
+        .tn-spray-text { transition: none; }
       }
 
       /* Skeleton */
@@ -3168,7 +3049,6 @@ function ThemeStyles() {
         text-transform: uppercase;
         letter-spacing: 0.14em; font-weight: 600;
         margin-bottom: 10px;
-        display: flex; align-items: center; gap: 6px;
       }
       .tn-reason p {
         font-family: var(--font-serif);
@@ -3462,7 +3342,7 @@ function Header({
     <HeaderShell className="tn-header" {...headerMotion}>
       <div className="tn-head">
         <button className="tn-brand" onClick={() => setView('search')} aria-label="Top Note · inicio">
-          <img className="tn-brand-logo" src="assets/logo.png" alt="" aria-hidden="true" />
+          <img className="tn-brand-logo" src="/topnote/assets/logo.png" alt="" aria-hidden="true" />
           <span className="tn-brand-word">Top <em>Note</em></span>
         </button>
         <nav className="tn-nav">
@@ -3494,7 +3374,7 @@ function Header({
             <Clock size={18} />
             {historyCount > 0 && <span className="badge-num">{historyCount}</span>}
           </button>
-          <div className="tn-av-wrap">
+          {__ACCOUNTS__ && <div className="tn-av-wrap">
             <button
               className={'tn-av' + (user ? ' on' : '')}
               onClick={onAvatarClick}
@@ -3522,7 +3402,7 @@ function Header({
             {!user && (
               <span className="tn-av-tip" aria-hidden="true">Acceder</span>
             )}
-          </div>
+          </div>}
         </div>
       </div>
     </HeaderShell>
@@ -3670,7 +3550,7 @@ function AuthModal({ mode, setMode, onSuccess, onClose }) {
         </button>
 
         <div className="tn-auth-head">
-          <img src="assets/logo.png" alt="" aria-hidden="true" className="tn-auth-logo" />
+          <img src="/topnote/assets/logo.png" alt="" aria-hidden="true" className="tn-auth-logo" />
           <h2 className="tn-auth-title">
             {isForgot ? <>Recupera tu <em>acceso.</em></>
               : isSignup ? <>Crea tu <em>cuenta.</em></>
@@ -4194,7 +4074,7 @@ function SearchView({ query, setQuery, onSubmit, loading, error, onRetry, filter
 function HeroBottleColumn() {
   if (!motion) {
     return (
-      <div className="tn-hero-right" aria-hidden="true">
+      <div className="tn-hero-right">
         <div className="tn-bottle-stage">
           <HeroBottle3D />
         </div>
@@ -4204,7 +4084,6 @@ function HeroBottleColumn() {
   return (
     <motion.div
       className="tn-hero-right"
-      aria-hidden="true"
       initial={{ opacity: 0, scale: 0.86, x: 40 }}
       animate={{ opacity: 1, scale: 1, x: 0 }}
       transition={{ duration: 1.4, ease: EASE_CINE, delay: 0.25 }}
@@ -4226,6 +4105,8 @@ function HeroBottleColumn() {
    ============================================================ */
 function HeroBottle3D() {
   const mountRef = useRef(null);
+  const mistRef = useRef(null);
+  const [mist, setMist] = useState(false);
 
   useEffect(() => {
     const T = window.THREE;
@@ -4239,7 +4120,10 @@ function HeroBottle3D() {
 
     const reducedMotion = window.matchMedia &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // 4A: máximos de inclinación en radianes: 16° en vertical y 32° en horizontal.
+    const TILT_X_MAX = 16 * Math.PI / 180, TILT_Z_MAX = 32 * Math.PI / 180;
 
+    if (!reducedMotion) { mount.style.cursor = 'pointer'; setMist(true); }
     const W = mount.clientWidth  || 420;
     const H = mount.clientHeight || 560;
     const renderer = new T.WebGLRenderer({ antialias: true, alpha: true });
@@ -4252,6 +4136,7 @@ function HeroBottle3D() {
     mount.appendChild(renderer.domElement);
 
     const toDispose = [];
+    let disposed = false;
 
     const scene  = new T.Scene();
     const camera = new T.PerspectiveCamera(28, W / H, 0.1, 100);
@@ -4260,11 +4145,22 @@ function HeroBottle3D() {
 
     // EnvMap: estudio neutro/frío — para que la plata refleje gris-acero
     //  (no cream ni amarillo). Dos softboxes claros lateralmente.
-    const envRT = (() => {
+    const pmrem = new T.PMREMGenerator(renderer);
+    pmrem.compileEquirectangularShader();
+    const makeEnv = (paint) => {
       const W2 = 512, H2 = 256;
       const c = document.createElement('canvas');
       c.width = W2; c.height = H2;
-      const ctx = c.getContext('2d');
+      paint(c.getContext('2d'), W2, H2);
+      const equirect = new T.CanvasTexture(c);
+      equirect.mapping  = T.EquirectangularReflectionMapping;
+      equirect.encoding = T.sRGBEncoding;
+      equirect.needsUpdate = true;
+      const rt = pmrem.fromEquirectangular(equirect);
+      equirect.dispose();
+      return rt;
+    };
+    const envRT = makeEnv((ctx, W2, H2) => {
       // Cielo neutro: blanco frío arriba → gris claro abajo
       const g = ctx.createLinearGradient(0, 0, 0, H2);
       g.addColorStop(0.00, '#e8edf2');
@@ -4280,19 +4176,8 @@ function HeroBottle3D() {
       };
       sun(W2 * 0.25, H2 * 0.30, 140, 'rgba(255, 255, 255, 0.95)');
       sun(W2 * 0.75, H2 * 0.28, 120, 'rgba(245, 248, 252, 0.85)');
-
-      const equirect = new T.CanvasTexture(c);
-      equirect.mapping  = T.EquirectangularReflectionMapping;
-      equirect.encoding = T.sRGBEncoding;
-      equirect.needsUpdate = true;
-
-      const pmrem = new T.PMREMGenerator(renderer);
-      pmrem.compileEquirectangularShader();
-      const rt = pmrem.fromEquirectangular(equirect);
-      pmrem.dispose();
-      equirect.dispose();
-      return rt;
-    })();
+    });
+    pmrem.dispose();
     scene.environment = envRT.texture;
     toDispose.push({ dispose: () => envRT.dispose() });
 
@@ -4306,8 +4191,11 @@ function HeroBottle3D() {
     rimL.position.set(0, 4, -6); scene.add(rimL);
 
     // Grupo principal
+    // tiltG: inclinación (4A) alrededor del centro del frasco; btl: giro y flotación.
+    const tiltG = new T.Group();
+    scene.add(tiltG);
     const btl = new T.Group();
-    scene.add(btl);
+    tiltG.add(btl);
 
     // ── Silueta del frasco — esquinas inferiores muy redondeadas
     const BW   = 1.08;   // semianchura del cuerpo (X)
@@ -4415,6 +4303,17 @@ function HeroBottle3D() {
       emissive: 0x2A8DD0,
       emissiveIntensity: 0.30,
     });
+    // La superficie se recorta con la caja del líquido para que, ladeada, no salga
+    //  de ella; los planos se llevan al mundo cada fotograma.
+    // Seis planos: arriba, abajo y los cuatro laterales (±liqW/2, ±liqD/2).
+    const boxP0 = [
+      new T.Plane(new T.Vector3(0, -1, 0), LIQ_BOX_BOTTOM + liqHFull),
+      new T.Plane(new T.Vector3(0, 1, 0), -LIQ_BOX_BOTTOM),
+      new T.Plane(new T.Vector3(-1, 0, 0), liqW / 2 + 5e-4), new T.Plane(new T.Vector3(1, 0, 0), liqW / 2 + 5e-4),
+      new T.Plane(new T.Vector3(0, 0, -1), liqD / 2 + 5e-4), new T.Plane(new T.Vector3(0, 0, 1), liqD / 2 + 5e-4),
+    ];
+    const boxP = boxP0.map(() => new T.Plane());
+    surfMat.clippingPlanes = boxP;
     const surfMesh = new T.Mesh(surfGeo, surfMat);
     btl.add(surfMesh);
     toDispose.push(surfGeo, surfMat);
@@ -4465,7 +4364,16 @@ function HeroBottle3D() {
     const capMesh = new T.Mesh(capGeo, silverMat);
     capMesh.position.y = Y_NECK_TOP + 0.22 + CAP_H / 2;
     capMesh.add(new T.LineSegments(new T.EdgesGeometry(capGeo), silverEdgeMat));
-    btl.add(capMesh);
+    // Ranura del pulverizador (4C): rectángulo oscuro, plano y pegado a la cara
+    //  +z de la tapa, arriba. Gira con el frasco y no sobresale. Hugo la pidió
+    //  expresamente: relaja RF-33 en lo justo (sin boquilla ni volumen).
+    const SLOT_Y = Y_NECK_TOP + 0.22 + CAP_H * 0.72;
+    const slotGeo = new T.PlaneGeometry(0.2, 0.05);
+    const slotMat = new T.MeshBasicMaterial({ color: 0x1b2430 });
+    const slotMesh = new T.Mesh(slotGeo, slotMat);
+    slotMesh.position.set(0, SLOT_Y, CAP_D + 0.004);
+    toDispose.push(slotGeo, slotMat);
+    btl.add(capMesh, slotMesh);
     toDispose.push(capGeo);
 
     // ── Etiqueta editorial: paper claro, marco dorado fino, tipografía
@@ -4484,6 +4392,7 @@ function HeroBottle3D() {
       const GOLD      = '#A78B5E';   // gold sutil (no chillón)
       const GOLD_DEEP = '#7C633F';
 
+      const paint = () => {
       ctx.clearRect(0, 0, cw, ch);
 
       // Fondo paper cálido
@@ -4547,10 +4456,28 @@ function HeroBottle3D() {
       ctx.textAlign = 'center';
       ctx.font = '600 56px "Geist", "Inter", system-ui, sans-serif';
       drawTracked('FRAGRANCE GUIDE', cw / 2, ch - 200, 14);
+      };
+      paint();
 
       const tex = new T.CanvasTexture(c);
       tex.encoding = T.sRGBEncoding;
       tex.anisotropy = 8;
+      // Si las fuentes aún no han cargado, el primer dibujo sale con la de
+      // reserva (Times). El frasco aparece ya; al cargar las fuentes se repinta
+      // la etiqueta y, con el bucle parado, se pide un dibujo.
+      // El texto de muestra importa: las fuentes de Google van por subconjuntos
+      // (unicode-range) y sin él `check` da true aunque no estén cargadas.
+      const FONTS = [['500 180px "Playfair Display"', 'Top'],
+                     ['italic 500 180px "Playfair Display"', 'Note'],
+                     ['600 56px "Geist"', 'FRAGRANCE GUIDE']];
+      if (document.fonts && document.fonts.load && !FONTS.every(([f, t]) => document.fonts.check(f, t))) {
+        Promise.all(FONTS.map(([f, t]) => document.fonts.load(f, t))).then(() => {
+          if (disposed) return;
+          paint();
+          tex.needsUpdate = true;
+          if (!running) render();
+        }).catch(() => {});
+      }
       return tex;
     })();
     toDispose.push({ dispose: () => labelTex.dispose() });
@@ -4596,15 +4523,73 @@ function HeroBottle3D() {
     const LIQ_MIN = Y_BASE + BR + 0.25;
     const LIQ_MAX = Y_BODY_TOP - 0.10;
     const LOOP_S  = 9.0;
-    const clock = new T.Clock();
-    let raf = 0, alive = true;
+    const SLOSH   = 0.4;   // parte de la inclinación que sigue la superficie del líquido
+    // Reloj propio: suma solo el tiempo en que se dibuja. THREE.Clock sigue
+    // contando en pausa y, al volver, el frasco daría un salto.
+    let acc = 0, lastNow = 0;
+    let raf = 0, running = false, inView = true;
     let prevRotY = 0;
     let tiltX = 0, tiltZ = 0;       // inclinación del menisco (chapoteo)
+    // 4A: muelles de la inclinación (r ángulo, v velocidad, g objetivo).
+    const PIV = new T.Vector3(0, 1.8, 0);
+    const sx = { r: 0, v: 0, g: 0 }, sz = { r: 0, v: 0, g: 0 };
+    const tv = new T.Vector3(), tn = new T.Vector3(), qs = new T.Quaternion(),
+          qL = new T.Quaternion(), te = new T.Euler();
+    // Muelle con rebote pequeño (amortiguamiento ~0,6, sobreimpulso < 10 %);
+    //  el ángulo nunca pasa del máximo.
+    const spring = (o, dt, max) => {
+      o.v = (o.v + (o.g - o.r) * 38 * dt) * Math.exp(-7.4 * dt);
+      o.r += o.v * dt;
+      if (Math.abs(o.r) > max) { o.r = Math.sign(o.r) * max; o.v = 0; }
+    };
 
-    function step() {
-      if (!alive) return;
-      raf = requestAnimationFrame(step);
-      const e = clock.getElapsedTime();
+    // 4C: bruma. Un único Points con 120 gotas que se reutilizan en cada pulsación.
+    const NM = 120;
+    const mPos = new Float32Array(NM * 3), mVel = new Float32Array(NM * 3);
+    const mGeo = new T.BufferGeometry();
+    mGeo.setAttribute('position', new T.BufferAttribute(mPos, 3));
+    const dc = document.createElement('canvas');
+    dc.width = dc.height = 32;
+    const dx = dc.getContext('2d');
+    const dg = dx.createRadialGradient(16, 16, 0, 16, 16, 16);
+    dg.addColorStop(0, 'rgba(255,255,255,1)');
+    dg.addColorStop(1, 'rgba(255,255,255,0)');
+    dx.fillStyle = dg; dx.fillRect(0, 0, 32, 32);
+    const mMat = new T.PointsMaterial({
+      size: 0.35, color: 0x4fb5e8, map: new T.CanvasTexture(dc),
+      transparent: true, depthWrite: false,
+    });
+    const mPts = new T.Points(mGeo, mMat);
+    mPts.frustumCulled = false;
+    mPts.visible = false;
+    scene.add(mPts);
+    toDispose.push(mGeo, mMat, mMat.map);
+    let mistT = 0;
+    const MIST_S = 1.9;   // duración total de la bruma, en segundos
+    function emitMist() {
+      if (!running) return;
+      btl.updateWorldMatrix(true, false);
+      // Cono estrecho y casi horizontal desde la ranura, hacia donde mira ahora.
+      btl.localToWorld(tv.set(0, SLOT_Y, CAP_D + 0.02));
+      btl.localToWorld(tn.set(0, SLOT_Y + 0.04, CAP_D + 1)).sub(tv).normalize();
+      const sd = Math.hypot(tn.x, tn.z) || 1, qx = tn.z / sd, qz = -tn.x / sd;
+      for (let i = 0; i < NM; i++) {
+        const sp = 0.7 + Math.random() * 0.7, w = (Math.random() - 0.5) * sp * 0.9;
+        mPos[i * 3] = tv.x; mPos[i * 3 + 1] = tv.y; mPos[i * 3 + 2] = tv.z;
+        mVel[i * 3] = tn.x * sp + qx * w;
+        mVel[i * 3 + 1] = tn.y * sp + (Math.random() - 0.5) * sp * 0.6;
+        mVel[i * 3 + 2] = tn.z * sp + qz * w;
+      }
+      mGeo.attributes.position.needsUpdate = true;
+      mistT = MIST_S;
+      mMat.opacity = 1;
+      mPts.visible = true;
+      // retroceso contrario al chorro; si ya está inclinado a tope hacia ese lado, al otro
+      sx.v = sx.r < -TILT_X_MAX / 2 ? 1.3 : -1.3;
+    }
+
+    function render() {
+      const e = acc;
       if (!reducedMotion) {
         btl.position.y = Math.sin(e * 0.5) * 0.06;
         btl.rotation.y = e * 0.18;
@@ -4631,7 +4616,20 @@ function HeroBottle3D() {
       const breath = (t > 0.65 && t < 0.82) ? Math.sin(e * 1.6) * 0.012 : 0;
       const worldLevel = level + breath;
 
-      fillPlane.constant = worldLevel + btl.position.y;
+      // Inclinación del conjunto alrededor de PIV; la superficie sigue una parte
+      //  (SLOSH) de la inclinación (chapoteo) y el plano de corte sale de su misma normal.
+      tiltG.rotation.set(sx.r, 0, sz.r);
+      tiltG.position.copy(PIV).sub(tv.copy(PIV).applyEuler(tiltG.rotation));
+      btl.updateWorldMatrix(true, false);
+      qs.setFromEuler(te.set(sx.r * SLOSH, 0, sz.r * SLOSH));
+      qL.setFromRotationMatrix(btl.matrixWorld).invert().multiply(qs).multiply(btl.quaternion);
+      // Al ladear, la superficie se agranda de sobra (el eje de la inclinación
+      //  gira con el frasco) y los planos laterales la recortan a la sección exacta.
+      const sc = 4 / tn.set(0, 1, 0).applyQuaternion(qL).y - 3;
+      surfMesh.scale.set(sc, 1, sc);
+      fillPlane.setFromNormalAndCoplanarPoint(
+        tn.set(0, -1, 0).applyQuaternion(qs), btl.localToWorld(tv.set(0, worldLevel, 0)));
+      boxP.forEach((pl, i) => pl.copy(boxP0[i]).applyMatrix4(btl.matrixWorld));
       surfMesh.position.y = worldLevel - 0.002;
       surfMesh.visible = worldLevel > Y_BASE + 0.05;
 
@@ -4642,8 +4640,7 @@ function HeroBottle3D() {
       const targetTilt = Math.max(-0.10, Math.min(0.10, dRot * 12));
       tiltZ += (targetTilt - tiltZ) * 0.08;
       tiltX += (Math.sin(e * 0.7) * 0.025 - tiltX) * 0.06;
-      surfMesh.rotation.z = tiltZ;
-      surfMesh.rotation.x = tiltX;
+      surfMesh.quaternion.setFromEuler(te.set(tiltX, 0, tiltZ)).premultiply(qL);
 
       // ── Ondas en la superficie del menisco (deformación de vertices)
       if (!reducedMotion) {
@@ -4662,7 +4659,77 @@ function HeroBottle3D() {
 
       renderer.render(scene, camera);
     }
-    step();
+
+    function step() {
+      if (!running) return;
+      raf = requestAnimationFrame(step);
+      const now = performance.now();
+      const d = (now - lastNow) / 1000;
+      acc += d;
+      lastNow = now;
+      const dt = Math.max(0, Math.min(d, 0.05));
+      spring(sx, dt, TILT_X_MAX);
+      spring(sz, dt, TILT_Z_MAX);
+      if (mistT > 0) {
+        mistT -= dt;
+        const k = Math.exp(-3 * dt);
+        for (let i = 0; i < NM * 3; i++) mPos[i] += mVel[i] * dt, mVel[i] *= k;
+        mGeo.attributes.position.needsUpdate = true;
+        mMat.opacity = Math.max(0, Math.min(1, mistT / 0.8));
+        if (mistT <= 0) mPts.visible = false;
+      }
+      render();
+    }
+
+    // El bucle solo corre con el frasco a la vista, la pestaña visible y sin
+    // movimiento reducido (en ese caso, un dibujo y sin bucle).
+    function sync() {
+      const want = !reducedMotion && inView && !document.hidden;
+      if (want && !running) {
+        running = true;
+        lastNow = performance.now();   // no cuenta el tiempo en pausa
+        raf = requestAnimationFrame(step);
+      } else if (!want && running) {
+        running = false;
+        cancelAnimationFrame(raf);
+      }
+    }
+
+    render();
+    sync();
+
+    const io = window.IntersectionObserver
+      ? new IntersectionObserver((entries) => {
+          inView = entries[entries.length - 1].isIntersecting;
+          sync();
+        })
+      : null;
+    if (io) io.observe(mount);
+    document.addEventListener('visibilitychange', sync);
+    // Si el navegador restaura el contexto WebGL con el bucle parado, un dibujo.
+    const onRestored = () => { if (!running) render(); };
+    // 4A: el puntero (ratón o dedo) inclina el frasco hacia él: 32° en horizontal
+    //  y 16° en vertical. Con movimiento reducido no hay inclinación ni escuchadores.
+    //  Al salir, al soltar o si el navegador toma el gesto, vuelta al reposo.
+    const clamp1 = (v) => Math.max(-1, Math.min(1, v));
+    const onPtr = (ev) => {
+      const r = mount.getBoundingClientRect();
+      sz.g = -clamp1(((ev.clientX - r.left) / r.width) * 2 - 1) * TILT_Z_MAX;
+      sx.g = clamp1(((ev.clientY - r.top) / r.height) * 2 - 1) * TILT_X_MAX;
+    };
+    const onEnd = () => { sx.g = sz.g = 0; };
+    // 4C: rocía con click; si el puntero se movió más de 10 px desde que bajó
+    //  (arrastre), no rocía. El botón de teclado llama a la misma función.
+    let dX = 0, dY = 0;
+    const onDown = (ev) => { dX = ev.clientX; dY = ev.clientY; };
+    const onClick = (ev) => {
+      if (Math.hypot(ev.clientX - dX, ev.clientY - dY) <= 10) emitMist();
+    };
+    const PTR = reducedMotion ? [] : [['pointermove', onPtr], ['pointerleave', onEnd],
+      ['pointercancel', onEnd], ['pointerdown', onDown], ['click', onClick]];
+    PTR.forEach(([n, f]) => mount.addEventListener(n, f));
+    renderer.domElement.addEventListener('webglcontextrestored', onRestored);
+    mistRef.current = emitMist;
 
     const onResize = () => {
       const w = mount.clientWidth, h = mount.clientHeight;
@@ -4670,13 +4737,20 @@ function HeroBottle3D() {
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      if (!running) render();   // en pausa, un dibujo para no quedar en blanco
     };
     const ro = window.ResizeObserver ? new ResizeObserver(onResize) : null;
     if (ro) ro.observe(mount); else window.addEventListener('resize', onResize);
 
     return () => {
-      alive = false;
+      disposed = true;
+      running = false;
       cancelAnimationFrame(raf);
+      if (io) io.disconnect();
+      document.removeEventListener('visibilitychange', sync);
+      PTR.forEach(([n, f]) => mount.removeEventListener(n, f));
+      mistRef.current = null;
+      renderer.domElement.removeEventListener('webglcontextrestored', onRestored);
       if (ro) ro.disconnect(); else window.removeEventListener('resize', onResize);
       try { mount.removeChild(renderer.domElement); } catch (_e) {}
       toDispose.forEach(o => { try { o.dispose(); } catch (_e) {} });
@@ -4684,7 +4758,12 @@ function HeroBottle3D() {
     };
   }, []);
 
-  return <div ref={mountRef} className="tn-bottle-3d" aria-hidden="true" />;
+  return (
+    <div className="tn-bottle-3d">
+      <div ref={mountRef} aria-hidden="true" />
+      {mist && <button type="button" onClick={() => mistRef.current && mistRef.current()} className="tn-mist-btn" aria-label="Rociar el frasco" />}
+    </div>
+  );
 }
 
 /* ============================================================
@@ -4853,7 +4932,6 @@ function PerfumeCard({ perfume, rank, score, isFavorite, onToggleFavorite, onOpe
       }}>
         {score != null && (
           <span className={'tn-badge' + (isTop ? ' top' : '')}>
-            <span className="dot" />
             {score}% {isTop && '· top'}
           </span>
         )}
@@ -4953,153 +5031,158 @@ function LoadingGrid() {
 }
 
 /* ============================================================
-   SPRAY SEARCH LOADER v2 — el frasco realmente "rocía":
-   partículas siguen un path circular desde la boquilla y, a la vez,
-   un stroke se va dibujando detrás como rastro de spray.
-   - Path circular tangente a la boquilla (top) del frasco.
-   - 8 partículas con delays escalonados → forman un cluster en cabeza.
-   - Stroke usa stroke-dashoffset para "drawing-effect" sincronizado.
-   - El ciclo completo dura 2.4s con fade al final para reset suave.
+   CARGA DE LA BÚSQUEDA — «Anillo de bruma» (spec 006, 3E).
+   Mismo frasco dibujado de siempre, con trazos más finos. En cada ciclo
+   (2,8 s) la tapa se hunde y vuelve a su sitio; solo después sale el
+   círculo de unas 40 gotas (más 4 guía) que quedan suspendidas y se
+   disipan hacia fuera. Un único requestAnimationFrame escribe atributos
+   por referencia (sin SMIL ni renders de React por fotograma) y se cancela
+   al desmontar. Con movimiento reducido: un fotograma fijo, sin bucle.
+   Un solo anuncio accesible; las frases rotativas son decorativas.
    ============================================================ */
+const SPRAY_PHRASES = [
+  'Destilando matices…',
+  'Cruzando notas olfativas…',
+  'Consultando al perfumista…',
+  'Refinando coincidencias…',
+];
+const SPRAY_BODY = 'M 96 96 Q 96 88 104 88 L 156 88 Q 164 88 164 96 L 164 200 Q 164 208 156 208 L 104 208 Q 96 208 96 200 Z';
+const SPRAY_GUIDES = [[3.6, '#4FB5E8', 1], [3, '#4FB5E8', 0.85], [2.6, '#4FB5E8', 0.75], [2.2, '#7CC9F0', 0.65]];
+const SPRAY_DROPS = 40;
+const SPRAY_CYCLE = 2800;   // ms por ciclo
+const SPRAY_PRESS = 0.14;   // la tapa se hunde y vuelve en el primer 14 %
+const SPRAY_END = 0.76;     // fin del dibujado; fotograma fijo con movimiento reducido
+
 function SpraySearchLoader() {
+  const uid = 'tnsl' + useId().replace(/[^a-zA-Z0-9]/g, '');
   const [phraseIdx, setPhraseIdx] = useState(0);
-  const PHRASES = [
-    'Destilando matices…',
-    'Cruzando notas olfativas…',
-    'Consultando al perfumista…',
-    'Refinando coincidencias…',
-  ];
+  const [swap, setSwap] = useState(false);
+  const capRef = useRef(null);
+  const dotsRef = useRef([]);
+  const guidesRef = useRef([]);
+
   useEffect(() => {
-    const t = setInterval(() => setPhraseIdx((i) => (i + 1) % PHRASES.length), 1800);
-    return () => clearInterval(t);
+    const dots = dotsRef.current, guides = guidesRef.current, cap = capRef.current;
+    const cx = 130, cy = 145, R = 95;
+    const clamp = (x) => Math.min(1, Math.max(0, x));
+    const rnd = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+    const pt = (u, off) => {
+      const a = -Math.PI / 2 + u * 2 * Math.PI;
+      return [cx + (R + off) * Math.cos(a), cy + (R + off) * Math.sin(a)];
+    };
+    const draw = (p, still) => {
+      // Las gotas empiezan cuando la tapa ya ha vuelto (RF-24).
+      const q = clamp((p - SPRAY_PRESS) / (SPRAY_END - SPRAY_PRESS));
+      const s = 0.5 - 0.5 * Math.cos(Math.PI * q);
+      const fade = p < SPRAY_END ? 1 : clamp(1 - (p - SPRAY_END) / 0.2);
+      const k = still ? 0 : (p < SPRAY_PRESS ? Math.sin(p / SPRAY_PRESS * Math.PI) : 0);
+      cap.setAttribute('transform', `translate(0 ${(k * 2.2).toFixed(2)})`);
+      dots.forEach((c, i) => {
+        if (!c) return; // React anula los refs al desmontar, antes de la limpieza
+        const f = i / SPRAY_DROPS, g = clamp((s - f) / 0.05), r = rnd(i);
+        const fo = clamp((p - 0.70 - f * 0.12) / 0.14);
+        const [x, y] = pt(f, (r - 0.5) * 5 + fo * 6);
+        c.setAttribute('cx', x.toFixed(2));
+        c.setAttribute('cy', y.toFixed(2));
+        c.setAttribute('r', ((0.8 + r * 1.7) * g * (1 - 0.4 * fo)).toFixed(2));
+        c.setAttribute('opacity', (g * (0.3 + 0.5 * r) * (1 - fo)).toFixed(3));
+      });
+      guides.forEach((c, i) => {
+        if (!c) return;
+        const u = s - i * 0.033;
+        if (u <= 0 || s <= 0) { c.setAttribute('opacity', 0); return; }
+        const wob = still ? 0 : Math.sin(p * 15 + i * 1.7) * 1.8 * (1 - q * 0.5);
+        const [x, y] = pt(u, wob);
+        c.setAttribute('cx', x.toFixed(2));
+        c.setAttribute('cy', y.toFixed(2));
+        c.setAttribute('r', (SPRAY_GUIDES[i][0] * (1 - 0.3 * q)).toFixed(2));
+        c.setAttribute('opacity', (SPRAY_GUIDES[i][2] * fade * clamp(u * 12)).toFixed(3));
+      });
+    };
+
+    const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) { draw(SPRAY_END, true); return undefined; }
+
+    let raf = 0;
+    const t0 = performance.now();
+    const tick = (now) => {
+      draw(((now - t0) % SPRAY_CYCLE) / SPRAY_CYCLE, false);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+
+    let swapTimer = 0;
+    const iv = setInterval(() => {
+      setSwap(true);
+      swapTimer = setTimeout(() => {
+        setPhraseIdx((i) => (i + 1) % SPRAY_PHRASES.length);
+        setSwap(false);
+      }, 350);
+    }, 1800);
+    return () => { cancelAnimationFrame(raf); clearInterval(iv); clearTimeout(swapTimer); };
   }, []);
 
-  // Particles: 8 con delays escalonados (negativos) para formar cluster en cabeza.
-  // Centro del path circular: (130, 145), r=95 — tangente a la boquilla en (130, 50).
-  const DUR = 2.4;            // segundos por ciclo completo
-  const DRAW = 0.75;          // % del ciclo que dura el "dibujado" (0-DRAW) antes del hold/fade
-  const PARTICLES = [
-    { r: 3.6, fill: '#4FB5E8', delay: 0,    op: 1.0 },
-    { r: 3.0, fill: '#4FB5E8', delay: -0.05, op: 0.85 },
-    { r: 2.6, fill: '#4FB5E8', delay: -0.10, op: 0.75 },
-    { r: 2.2, fill: '#7CC9F0', delay: -0.15, op: 0.65 },
-    { r: 1.9, fill: '#7CC9F0', delay: -0.20, op: 0.55 },
-    { r: 1.6, fill: '#7CC9F0', delay: -0.25, op: 0.45 },
-    { r: 1.3, fill: '#7CC9F0', delay: -0.30, op: 0.38 },
-    { r: 1.0, fill: '#7CC9F0', delay: -0.35, op: 0.30 },
-  ];
-
   return (
-    <div className="tn-spray-loader" role="status" aria-live="polite">
+    <div className="tn-spray-loader" role="status">
+      {/* Único anuncio a lectores de pantalla; no cambia mientras dura la carga. */}
+      <span className="tn-sr-only">Buscando fragancias</span>
       <svg className="tn-spray-svg" viewBox="0 0 260 260" aria-hidden="true">
         <defs>
-          <linearGradient id="capSteel" x1="0" y1="0" x2="0" y2="1">
+          <linearGradient id={`${uid}cap`} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%"   stopColor="#B8C0CB" />
             <stop offset="35%"  stopColor="#E4E8EE" />
             <stop offset="70%"  stopColor="#8E97A4" />
             <stop offset="100%" stopColor="#6B7480" />
           </linearGradient>
-          <linearGradient id="bodyGlass" x1="0" y1="0" x2="1" y2="0">
+          <linearGradient id={`${uid}glass`} x1="0" y1="0" x2="1" y2="0">
             <stop offset="0%"   stopColor="#FFFFFF" stopOpacity="0.98" />
             <stop offset="55%"  stopColor="#FFFFFF" stopOpacity="0.86" />
             <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0.98" />
           </linearGradient>
-          <linearGradient id="liquidGrad" x1="0" y1="0" x2="0" y2="1">
+          <linearGradient id={`${uid}liq`} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%"   stopColor="#7CC9F0" />
             <stop offset="100%" stopColor="#4FB5E8" />
           </linearGradient>
-          <clipPath id="bodyClip">
-            <path d="M 96 96 Q 96 88 104 88 L 156 88 Q 164 88 164 96 L 164 200 Q 164 208 156 208 L 104 208 Q 96 208 96 200 Z" />
-          </clipPath>
-          <filter id="bottleShadow" x="-50%" y="-50%" width="200%" height="200%">
+          <clipPath id={`${uid}clip`}><path d={SPRAY_BODY} /></clipPath>
+          <filter id={`${uid}shadow`} x="-50%" y="-50%" width="200%" height="200%">
             <feGaussianBlur in="SourceGraphic" stdDeviation="2" />
           </filter>
-          {/* Path circular tangente a la boquilla del frasco. Sentido horario. */}
-          <path id="sprayPath"
-                d="M 130 50 A 95 95 0 0 1 130 240 A 95 95 0 0 1 130 50"
-                fill="none" />
         </defs>
 
-        {/* track de fondo: círculo tenue (referencia visual del loop) */}
-        <circle cx="130" cy="145" r="95" fill="none"
-                stroke="rgba(79,181,232,0.08)" strokeWidth="1.5" />
-
-        {/* trail: stroke que se va dibujando sincronizado con las partículas */}
-        <circle cx="130" cy="145" r="95" fill="none"
-                stroke="#4FB5E8" strokeWidth="2.6"
-                strokeDasharray="100" pathLength="100"
-                strokeDashoffset="100" strokeLinecap="round"
-                transform="rotate(-90 130 145)">
-          <animate attributeName="stroke-dashoffset"
-                   values="100;0;0"
-                   keyTimes={`0;${DRAW};1`}
-                   dur={`${DUR}s`} repeatCount="indefinite" />
-          <animate attributeName="stroke-opacity"
-                   values="0.75;0.75;0"
-                   keyTimes={`0;${DRAW};1`}
-                   dur={`${DUR}s`} repeatCount="indefinite" />
-        </circle>
-
-        {/* partículas: emergen de la boquilla y siguen el path circular.
-            keyPoints sincroniza: completan el path en DRAW del ciclo, luego
-            hold + fade-out junto al stroke. */}
+        {/* gotas: el círculo es una nube, no un trazo */}
         <g>
-          {PARTICLES.map((p, i) => (
-            <circle key={i} r={p.r} fill={p.fill} opacity="0">
-              <animateMotion
-                dur={`${DUR}s`}
-                begin={`${p.delay}s`}
-                repeatCount="indefinite"
-                keyTimes={`0;${DRAW};1`}
-                keyPoints="0;1;1"
-                calcMode="linear">
-                <mpath href="#sprayPath" />
-              </animateMotion>
-              <animate
-                attributeName="opacity"
-                values={`0;${p.op};${p.op};0`}
-                keyTimes={`0;0.04;${DRAW};${(DRAW + (1 - DRAW) * 0.6).toFixed(3)}`}
-                dur={`${DUR}s`}
-                begin={`${p.delay}s`}
-                repeatCount="indefinite" />
-            </circle>
+          {Array.from({ length: SPRAY_DROPS }, (_, i) => (
+            <circle key={i} ref={(el) => { dotsRef.current[i] = el; }}
+                    r="0" opacity="0" fill={i % 3 ? '#4FB5E8' : '#7CC9F0'} />
+          ))}
+          {SPRAY_GUIDES.map(([r, fill], i) => (
+            <circle key={'g' + i} ref={(el) => { guidesRef.current[i] = el; }}
+                    r={r} opacity="0" fill={fill} />
           ))}
         </g>
 
-        {/* sombra elíptica difusa bajo el frasco */}
-        <ellipse cx="130" cy="218" rx="44" ry="5"
-                 fill="rgba(11,15,25,0.18)" filter="url(#bottleShadow)" />
+        {/* sombra gris corta bajo el frasco */}
+        <ellipse cx="130" cy="218" rx="40" ry="4"
+                 fill="rgba(11,15,25,0.14)" filter={`url(#${uid}shadow)`} />
 
-        {/* frasco editorial: tapa plateada + cuello + cuerpo con etiqueta marfil/dorada */}
         <g>
-          {/* boquilla (pequeña protuberancia desde donde sale el spray) */}
-          <rect x="124" y="46" width="12" height="6" rx="1.5" fill="url(#capSteel)" />
-          {/* tapa plateada */}
-          <rect x="106" y="52" width="48" height="22" rx="2.5"
-                fill="url(#capSteel)" stroke="rgba(11,15,25,0.25)" strokeWidth="0.6" />
-          {/* brillo de la tapa */}
-          <rect x="110" y="54.5" width="5" height="2.5" rx="1" fill="rgba(255,255,255,0.7)" />
-          {/* línea inferior de la tapa */}
-          <rect x="106" y="71" width="48" height="1.5" fill="rgba(11,15,25,0.18)" />
-
-          {/* cuello */}
+          <g ref={capRef}>
+            <rect x="124" y="46" width="12" height="6" rx="1.5" fill={`url(#${uid}cap)`} />
+            <rect x="106" y="52" width="48" height="22" rx="2.5"
+                  fill={`url(#${uid}cap)`} stroke="rgba(11,15,25,0.25)" strokeWidth="0.45" />
+            <rect x="110" y="54.5" width="5" height="2.5" rx="1" fill="rgba(255,255,255,0.7)" />
+            <rect x="106" y="71" width="48" height="1.5" fill="rgba(11,15,25,0.18)" />
+          </g>
           <rect x="118" y="74" width="24" height="9" fill="#9DA6B3" />
           <rect x="118" y="74" width="24" height="1.5" fill="rgba(11,15,25,0.20)" />
           <rect x="118" y="81.5" width="24" height="1.5" fill="rgba(11,15,25,0.15)" />
-
-          {/* cuerpo con hombros redondeados */}
-          <path d="M 96 96 Q 96 88 104 88 L 156 88 Q 164 88 164 96 L 164 200 Q 164 208 156 208 L 104 208 Q 96 208 96 200 Z"
-                fill="url(#bodyGlass)" stroke="rgba(11,15,25,0.22)" strokeWidth="0.8" />
-
-          {/* líquido recortado al cuerpo */}
-          <g clipPath="url(#bodyClip)">
-            <rect x="96" y="130" width="68" height="80" fill="url(#liquidGrad)" opacity="0.45" />
-            <rect x="96" y="130" width="68" height="2.5" fill="rgba(124,201,240,0.85)" />
+          <path d={SPRAY_BODY} fill={`url(#${uid}glass)`} stroke="rgba(11,15,25,0.22)" strokeWidth="0.5" />
+          <g clipPath={`url(#${uid}clip)`}>
+            <rect x="96" y="130" width="68" height="80" fill={`url(#${uid}liq)`} opacity="0.5" />
+            <rect x="96" y="130" width="68" height="1.6" fill="rgba(124,201,240,0.85)" />
           </g>
-
-          {/* etiqueta editorial */}
           <rect x="104" y="148" width="52" height="44" rx="1"
-                fill="#FAF6EE" stroke="#A78B5E" strokeWidth="1.3" />
+                fill="#FAF6EE" stroke="#A78B5E" strokeWidth="1" />
           <rect x="107" y="151" width="46" height="38" rx="0.6"
                 fill="none" stroke="#7C633F" strokeWidth="0.5" />
           <text x="130" y="171" textAnchor="middle"
@@ -5112,15 +5195,70 @@ function SpraySearchLoader() {
                 fontSize="3.6" fontWeight="600" letterSpacing="1.6" fill="#7C633F">
             FRAGRANCE  GUIDE
           </text>
-
-          {/* brillos laterales del vidrio */}
-          <rect x="98.5" y="100" width="2.5" height="100" rx="1.25"
-                fill="rgba(255,255,255,0.55)" />
-          <rect x="159.5" y="100" width="1.5" height="100" rx="0.75"
-                fill="rgba(255,255,255,0.28)" />
+          <rect x="98.5" y="100" width="2.5" height="100" rx="1.25" fill="rgba(255,255,255,0.6)" />
+          <rect x="159.5" y="100" width="1.5" height="100" rx="0.75" fill="rgba(255,255,255,0.28)" />
         </g>
       </svg>
-      <div className="tn-spray-text">{PHRASES[phraseIdx]}</div>
+      <div className={'tn-spray-text' + (swap ? ' is-swap' : '')} aria-hidden="true">
+        {SPRAY_PHRASES[phraseIdx]}
+      </div>
+    </div>
+  );
+}
+
+/** Rótulo de sección: «Catálogo ····· N fragancias». Los puntos se extienden y la
+ *  cifra cuenta desde cero al entrar en pantalla (una vez); si la cifra cambia
+ *  después, se actualiza sin volver a contar. Con movimiento reducido, todo
+ *  se muestra completo. Los lectores de pantalla reciben solo el texto final. */
+function SectionLabel({ label, count, nouns }) {
+  const rootRef = useRef(null);
+  const numRef = useRef(null);
+  const target = useRef(count);
+  const live = useRef(false);   // true cuando ya terminó la primera entrada
+  const rafId = useRef(0);
+  const noun = count === 1 ? nouns[0] : nouns[1];
+
+  useEffect(() => {
+    const el = rootRef.current, num = numRef.current;
+    if (!el || !num) return;
+    const reduced = window.matchMedia &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const show = (v) => { num.textContent = fmtInt(Math.round(v)); };
+    if (reduced || !('IntersectionObserver' in window)) {
+      el.classList.add('go'); live.current = true; show(target.current);
+      return;
+    }
+    show(0);
+    const io = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      io.disconnect();
+      el.classList.add('go');
+      const t0 = performance.now(), D = 900;
+      const step = (t) => {
+        const p = Math.min(1, (t - t0) / D);
+        show(target.current * (1 - Math.pow(1 - p, 3)));
+        if (p < 1) rafId.current = requestAnimationFrame(step);
+        else live.current = true;
+      };
+      rafId.current = requestAnimationFrame(step);
+    }, { threshold: 0.35 });
+    io.observe(el);
+    return () => { io.disconnect(); cancelAnimationFrame(rafId.current); };
+  }, []);
+
+  useEffect(() => {
+    target.current = count;
+    if (live.current && numRef.current) numRef.current.textContent = fmtInt(count);
+  }, [count]);
+
+  return (
+    <div className="tn-folio" ref={rootRef}>
+      <span className="tn-sr">{label}: {fmtInt(count)} {noun}</span>
+      <span className="tn-folio-l" aria-hidden="true">{label}</span>
+      <span className="tn-folio-dots" aria-hidden="true" />
+      <span className="tn-folio-n" aria-hidden="true">
+        <span ref={numRef} /> {noun}
+      </span>
     </div>
   );
 }
@@ -5138,10 +5276,7 @@ function ArchiveView({ favorites, history, toggleFavorite, onCardOpen, onRunHist
     <main className="tn-main">
       <Stagger as="section" gap={0.12} duration={1.0} y={48}
                className="tn-hero" style={{ padding: '64px 0 0' }}>
-        <span className="tn-pill">
-          <span className="dot" />
-          Tu colección
-        </span>
+        <SectionLabel label="Tu colección" count={saved.length} nouns={['frasco', 'frascos']} />
         <WordStaggerTitle className="tn-title" delay={0.1}>
           Tu <em>archivo.</em>
         </WordStaggerTitle>
@@ -5316,13 +5451,12 @@ function CatalogView({ favorites, toggleFavorite, onCardOpen, onGoSearch }) {
     <main className="tn-main">
       <Stagger as="section" gap={0.10} duration={1.0} y={48}
                className="tn-hero" style={{ padding: '64px 0 0' }}>
-        <span className="tn-pill"><span className="dot" /> Catálogo</span>
+        <SectionLabel label="Catálogo" count={CATALOG.length} nouns={['fragancia', 'fragancias']} />
         <WordStaggerTitle className="tn-title tn-title-compact" delay={0.1}>
           Explora el <em>archivo.</em>
         </WordStaggerTitle>
         <p className="tn-sub">
-          {fmtInt(CATALOG.length)} fragancias indexadas. Filtra por familia, género o estación;
-          busca por nombre o casa.
+          Filtra por familia, género o estación; busca por nombre o casa.
         </p>
       </Stagger>
 
@@ -5552,7 +5686,7 @@ function DetailModal({ perfume, score, reasoning, isFavorite, onToggleFavorite, 
             {score != null && (
               <div style={{ marginTop: 24, position: 'relative', zIndex: 2 }}>
                 <span className="tn-badge top" style={{ position: 'static', boxShadow: '0 4px 12px rgba(10,15,31,0.08)' }}>
-                  <span className="dot" /> {score}% match
+                  {score}% match
                 </span>
               </div>
             )}
@@ -5624,10 +5758,6 @@ function DetailModal({ perfume, score, reasoning, isFavorite, onToggleFavorite, 
             {reasoning && (
               <div className="tn-reason">
                 <div className="label">
-                  <span style={{
-                    display: 'inline-block', width: 6, height: 6, borderRadius: '50%',
-                    background: 'var(--blue-press)'
-                  }} />
                   Por qué encaja
                 </div>
                 <p>{reasoning}</p>
@@ -5679,6 +5809,14 @@ function Footer() {
       </div>
       <div>
         {fmtInt(CATALOG.length)} fragancias · datos vía Parfumo
+      </div>
+      {/* sin esto la demo era un callejon sin salida: quien llega aqui desde
+          una busqueda no tenia como volver al portfolio que la explica */}
+      <div>
+        un proyecto de{' '}
+        <a href="https://hugogaliana.com/" style={{ color: 'inherit', textDecoration: 'underline' }}>
+          Hugo Galiana
+        </a>
       </div>
     </footer>
   );
@@ -5738,7 +5876,3 @@ const SvgUser = ({ size = 18 }) => (
 /* === BOOTSTRAP === */
 const __root = ReactDOM.createRoot(document.getElementById('root'));
 __root.render(<TopNote />);
-</script>
-
-</body>
-</html>

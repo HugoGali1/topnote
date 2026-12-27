@@ -42,3 +42,7 @@ desktop.ini
 # pero por si acaso aparece un .env en el futuro).
 .env
 .env.local
+
+# Dependencias y modo completo (se genera con npm run build:full).
+node_modules/
+build/
