@@ -68,7 +68,7 @@ export class AuthService {
     this.accessTtlMs = parseDuration(config.get<string>('ACCESS_TOKEN_TTL'), 15 * 60_000);
     this.requireVerification =
       config.get<string>('REQUIRE_EMAIL_VERIFICATION') === 'true';
-    this.appUrl = (config.get<string>('APP_URL') ?? 'http://localhost:8000')
+    this.appUrl = (config.get<string>('APP_URL') ?? 'http://localhost:8000/topnote')
       .replace(/\/+$/, '');
   }
 

@@ -7,7 +7,7 @@ rotatorio), favoritos, historial y re-ranking de recomendaciones con un LLM
 ## Arquitectura
 
 ```
-[ Browser SPA ]  ───►  [ NestJS :3001 /api ]  ───►  [ Supabase Postgres ]
+[ Browser SPA ]  ───►  [ NestJS :3001 /api ]  ───►  [ Postgres ]
    cookies              Auth (cookies + JWT)        · users
    httpOnly             Favorites / History         · refresh_tokens
    + X-CSRF-Token       Recommendations             · auth_tokens
@@ -105,41 +105,58 @@ rotativas; este sí, porque la clave es el email atacado.
 
 ## Setup
 
-### 1. Base de datos
+Los comandos se ejecutan en `server/`.
 
-Crea un proyecto en [supabase.com](https://supabase.com), coge el connection
-string del **Connection pooler (Transaction)** — puerto **6543** — en
-*Settings → Database → Connection string → URI*.
+### 1. Dependencias
 
-### 2. `.env`
-
-```powershell
-cd server
-copy .env.example .env
+```sh
+npm ci
 ```
 
-Rellena como mínimo `DATABASE_URL`, `JWT_SECRET` y `CORS_ORIGINS`.
-`.env.example` explica el resto, opción por opción.
+### 2. Base de datos
 
-Genera el secreto con:
+Para usarlo en local basta con tener PostgreSQL instalado (en macOS,
+`brew install postgresql@17`):
 
-```powershell
-node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"
+```sh
+npm run db:local        # crea (la primera vez) y arranca
+npm run db:local:stop   # la para
 ```
 
-### 3. Arrancar
+Es un clúster propio en `server/.pgdata` (fuera de git), en
+`127.0.0.1:54329` y sin contraseña: solo para desarrollo. No toca ninguna
+otra base que tengas. Si no encuentra los binarios, indica su carpeta en
+`PG_BIN` (por ejemplo, `PG_BIN=/opt/homebrew/opt/postgresql@17/bin`); el
+puerto se cambia con `TOPNOTE_DB_PORT`, con la base parada.
 
-```powershell
-npm install
+Con Supabase u otro Postgres, usa su connection string en `DATABASE_URL` (en
+Supabase, la del **Connection pooler (Transaction)**, puerto **6543**, en
+*Settings → Database → Connection string → URI*).
+
+### 3. `.env` y arranque
+
+```sh
+cp .env.example .env    # en Windows: copy .env.example .env
 npm run start:dev
+```
+
+`.env.example` ya apunta a la base local y explica cada opción. Cambia
+`JWT_SECRET` por uno generado con:
+
+```sh
+node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"
 ```
 
 Las migraciones se aplican solas al arrancar (`RUN_MIGRATIONS=true`). Son
 idempotentes: sobre una base de datos que ya tenía las tablas no tocan nada.
 
+La aplicación con cuentas se arranca aparte, desde la raíz del repositorio, con
+`npm ci` y `npm run start:full` (http://localhost:8000/topnote). Ese comando
+sirve los archivos con `python3`, así que hace falta tenerlo instalado.
+
 ### 4. Comprobar
 
-```powershell
+```sh
 curl http://localhost:3001/api/auth/me
 # → 401 Unauthorized (esperado sin sesión)
 ```
@@ -165,6 +182,25 @@ Migraciones actuales:
 - `AuthHardening` — `email_verified_at` y `token_version` en `users`, más las
   tablas `refresh_tokens` y `auth_tokens`. Marca como verificadas las cuentas
   anteriores a la verificación, para no dejar fuera a quien ya estaba dentro.
+
+## Pruebas
+
+```sh
+npm test                               # en server/
+npm test -- test/sessions.test.mjs     # solo un archivo
+```
+
+Desde la raíz, `npm run test:server`, o `npm run test:all` para las de la raíz
+y las del servidor.
+
+Compilan el servidor, crean un Postgres temporal, aplican las migraciones,
+prueban la API por HTTP y borran el Postgres al terminar, también si fallan o se
+interrumpen con Ctrl+C. No leen `.env` ni `DATABASE_URL`, no envían correo ni
+llaman a Gemini.
+
+Sin binarios de PostgreSQL se puede indicar una base en `TEST_DATABASE_URL`.
+Solo se admite una local (`127.0.0.1`, `::1`, `localhost`) cuyo nombre sea
+`topnote_test` o empiece por `topnote_test_`; con cualquier otra se niegan.
 
 ## Email
 
