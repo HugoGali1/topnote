@@ -65,7 +65,7 @@ export class AuthService {
     private readonly tokens: TokensService,
     private readonly loginThrottle: LoginThrottleService,
     private readonly mail: MailService,
-    private readonly config: ConfigService,
+    config: ConfigService,
     @InjectDataSource() private readonly dataSource: DataSource,
   ) {
     this.accessTtlMs = parseDuration(config.get<string>('ACCESS_TOKEN_TTL'), 15 * 60_000);

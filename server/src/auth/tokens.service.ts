@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, LessThan, Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { randomBytes, createHash, randomUUID } from 'crypto';
 import { RefreshToken } from './refresh-token.entity';
 import { AuthToken, AuthTokenPurpose } from './auth-token.entity';
@@ -210,12 +210,5 @@ export class TokensService {
       .returning('user_id')
       .execute();
     return (result.raw as { user_id: string }[])[0]?.user_id ?? null;
-  }
-
-  /** Limpieza de filas muertas; la llama el cron de AuthService. */
-  async purgeExpired(): Promise<void> {
-    const cutoff = new Date(Date.now() - 7 * 86_400_000);
-    await this.refresh.delete({ expiresAt: LessThan(cutoff) });
-    await this.authTokens.delete({ expiresAt: LessThan(cutoff) });
   }
 }

@@ -10,8 +10,6 @@ const motion = FM && FM.motion;
 const AnimatePresence = FM && FM.AnimatePresence;
 const useScroll = FM && FM.useScroll;
 const useSpring = FM && FM.useSpring;
-const useTransform = FM && FM.useTransform;
-const useMotionValue = FM && FM.useMotionValue;
 
 const EASE_CINE = [0.22, 1, 0.36, 1];  // ease "expo.out" — cinemático
 const EASE_SOFT = [0.16, 1, 0.3, 1];   // ease aún más largo — entradas suaves
@@ -60,26 +58,6 @@ function Stagger({ children, gap = 0.09, delay = 0, y = 48, duration = 1.0, clas
           : <motion.div variants={childVariants} key={i}>{child}</motion.div>
       ))}
     </Mtag>
-  );
-}
-
-/** Tarjeta con micro-hover: lift + glow sutil. */
-function MotionCard({ children, onClick, className, delay = 0, index = 0 }) {
-  if (!motion) {
-    return <div className={className} onClick={onClick}>{children}</div>;
-  }
-  return (
-    <motion.div
-      className={className}
-      onClick={onClick}
-      initial={{ opacity: 0, y: 40 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, margin: '-5% 0px -5% 0px' }}
-      transition={{ duration: 0.85, ease: EASE_CINE, delay: delay + index * 0.06 }}
-      whileHover={{ y: -8, transition: { duration: 0.35, ease: EASE_CINE } }}
-    >
-      {children}
-    </motion.div>
   );
 }
 
@@ -180,34 +158,6 @@ function ViewSwitch({ viewKey, children }) {
   );
 }
 
-/** Tilt 3D suave siguiendo el cursor — usado para realzar las tarjetas. */
-function useTilt(strength = 8) {
-  if (!motion || !useMotionValue || !useSpring || !useTransform) {
-    return { ref: null, style: {} };
-  }
-  const ref = useRef(null);
-  const x = useMotionValue(0);
-  const y = useMotionValue(0);
-  const xs = useSpring(x, { stiffness: 180, damping: 18, mass: 0.4 });
-  const ys = useSpring(y, { stiffness: 180, damping: 18, mass: 0.4 });
-  const rotateX = useTransform(ys, [-0.5, 0.5], [strength, -strength]);
-  const rotateY = useTransform(xs, [-0.5, 0.5], [-strength, strength]);
-
-  const onMove = (e) => {
-    const el = ref.current; if (!el) return;
-    const r = el.getBoundingClientRect();
-    x.set((e.clientX - r.left) / r.width - 0.5);
-    y.set((e.clientY - r.top) / r.height - 0.5);
-  };
-  const onLeave = () => { x.set(0); y.set(0); };
-
-  return {
-    ref,
-    handlers: { onMouseMove: onMove, onMouseLeave: onLeave },
-    style: { rotateX, rotateY, transformPerspective: 1200 },
-  };
-}
-
 /* === ICONOS principales (los que el código de App utiliza) === */
 const __ic = (paths, p) => (
   <svg width={p.size||16} height={p.size||16} viewBox="0 0 24 24"
@@ -220,12 +170,11 @@ const __ic = (paths, p) => (
 const Heart = (p) => __ic(<path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>, p);
 const X = (p) => __ic(<><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></>, p);
 const Clock = (p) => __ic(<><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></>, p);
-// ArrowRight / ArrowLeft / ArrowUpRight ya no se usan en la nueva UI (las llamadas usan los SvgArrow* del App)
 
 /* === APP === */
 /* ============================================================
-   CATÁLOGO OLFATIVO — cargado desde data/catalog.json (dataset Parfumo).
-   Generado por scripts/ingest_parfumo.py · ver README.md
+   CATÁLOGO OLFATIVO — cargado desde data/catalog.json (Parfumo y Fragrantica).
+   Cómo se genera: ver README.md
    ============================================================ */
 let CATALOG = [];   /* poblado en runtime desde data/catalog.json */
 const CATALOG_PATH = '/topnote/data/catalog.json';
@@ -277,21 +226,6 @@ function BootScreen() {
 /* ============================================================
    CONSTANTES UI
    ============================================================ */
-const PLACEHOLDER_EXAMPLES = [
-  'Algo dulce para invierno, parecido a Baccarat Rouge 540 pero más asequible y para uso diario...',
-  'Una fragancia masculina elegante para la oficina; fresca pero con presencia...',
-  'Perfume floral para una primera cita en primavera, sin ser empalagoso...',
-  'Un oriental especiado para noches frías; algo memorable y poco común...',
-];
-
-const EXAMPLE_QUERIES = [
-  'Dame algo como Sauvage pero más maduro y menos común',
-  'Algo amaderado de oficina, fresco pero con presencia',
-  'Un gourmand de vainilla y tabaco para invierno',
-  'Un floral ligero de primavera con jazmín o flor de naranjo',
-  'Mi pareja usa Coco Mademoiselle; quiero algo distinto pero compatible',
-];
-
 const SEASON_OPTIONS = ['primavera', 'verano', 'otoño', 'invierno'];
 const GENDER_OPTIONS = ['masculino', 'femenino', 'unisex'];
 const FAMILIA_OPTIONS = ['amaderada', 'oriental', 'floral', 'cítrica', 'gourmand', 'chipre', 'fougère'];
@@ -299,7 +233,6 @@ const FAMILIA_OPTIONS = ['amaderada', 'oriental', 'floral', 'cítrica', 'gourman
 const STORAGE_KEYS = {
   FAVORITES: 'topnote.favorites.v1',
   HISTORY: 'topnote.history.v1',
-  CURRENT_USER: 'topnote.current_user.v1',
 };
 
 /* Base del API NestJS. Si cambias el puerto del back, actualízalo aquí. */
@@ -664,7 +597,6 @@ async function apiHistoryAdd(query, filters, accountId) {
   });
   return d.entry;
 }
-async function apiHistoryClear()              { return api('/history', { method: 'DELETE' }); }
 async function apiHistoryBulk(entries, accountId) {
   const d = await api('/history/bulk', { method: 'POST', body: { entries, accountId } });
   return { inserted: d.inserted || 0, entries: d.entries || [] };
@@ -912,7 +844,6 @@ async function apiRankLLM(query, filters, candidates) {
   const d = await api('/recommendations/rank', {
     method: 'POST',
     body: { query, filters: filters || undefined, candidates: compact },
-    auth: false,
   });
   return d.results || [];
 }
@@ -920,7 +851,7 @@ async function apiRankLLM(query, filters, candidates) {
 /* ============================================================
    PREFILTRO CLIENT-SIDE
    ============================================================
-   Con ~30k perfumes no podemos enviar todo al LLM. Pre-seleccionamos
+   Con decenas de miles de perfumes no podemos enviar todo al LLM. Pre-seleccionamos
    candidatos en cuatro fases:
      1. Filtros duros del UI (familia, género, temporada).
      2. Detección de perfumes mencionados ("como Sauvage") — sus acordes
@@ -1319,7 +1250,6 @@ function TopNote() {
   const [favorites, setFavorites] = useState([]);
   const [history, setHistory] = useState([]);
   const [detail, setDetail] = useState(null); // { perfume, score, reasoning }
-  const [showFilters, setShowFilters] = useState(false);
   const [user, setUser] = useState(null);          // sesión activa o null
   const [authView, setAuthView] = useState(null);  // 'login' | 'signup' | 'forgot' | null
   // Token de reseteo que llega en la URL del correo (?reset_token=…)
@@ -1329,7 +1259,7 @@ function TopNote() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [profileMode, setProfileMode] = useState(null); // 'edit' | 'delete' | null
 
-  // Carga del catálogo Parfumo
+  // Carga del catálogo
   const [catalogState, setCatalogState] = useState({ status: 'loading', error: null, count: 0 });
 
   useEffect(() => {
@@ -1716,8 +1646,6 @@ function TopNote() {
         onCloseProfile={() => setProfileOpen(false)}
         onLogout={onLogout}
         onLogoutAll={onLogoutAll}
-        onSwitchToLogin={() => { setProfileOpen(false); setAuthView('login'); }}
-        onSwitchToSignup={() => { setProfileOpen(false); setAuthView('signup'); }}
         onEditProfile={() => { setProfileOpen(false); setProfileMode('edit'); }}
         onDeleteAccount={() => { setProfileOpen(false); setProfileMode('delete'); }}
       />
@@ -1748,10 +1676,6 @@ function TopNote() {
             loading={loading}
             error={error}
             onRetry={onRetry}
-            filters={filters}
-            setFilters={setFilters}
-            showFilters={showFilters}
-            setShowFilters={setShowFilters}
             onExample={onPickExample}
           />
         )}
@@ -1787,7 +1711,6 @@ function TopNote() {
             favorites={favorites}
             toggleFavorite={toggleFavorite}
             onCardOpen={onCardOpen}
-            onGoSearch={() => setView('search')}
           />
         )}
       </ViewSwitch>
@@ -2875,26 +2798,12 @@ ${__ACCOUNTS__ ? `      /* Una ventana de cuentas que no cabe se desplaza entera
         background: var(--ink); color: #fff; border-color: var(--ink);
       }
       .tn-tag.act:hover { box-shadow: 0 8px 18px rgba(11,15,25,0.22); }
-      .tn-tag.icon { display: inline-flex; align-items: center; gap: 6px; }
 
-      /* Filter panel */
-      .tn-filters {
-        margin-top: 24px; max-width: 820px;
-        background: var(--bg-card); border: 1px solid var(--line); border-radius: 14px;
-        padding: 20px 22px;
-        animation: tn-fadeDown 0.25s ease-out;
-      }
-      @keyframes tn-fadeDown {
-        from { opacity: 0; transform: translateY(-6px); }
-        to { opacity: 1; transform: translateY(0); }
-      }
-      .tn-filter-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px 28px; }
-      @media (min-width: 760px) { .tn-filter-grid { grid-template-columns: repeat(3, 1fr); } }
+      /* Filtros */
       .tn-flabel {
         font-size: 10px; font-weight: 600; color: var(--ink-faint);
         text-transform: uppercase; letter-spacing: 0.14em; margin-bottom: 12px;
       }
-      .tn-fchips { display: flex; flex-wrap: wrap; gap: 6px; }
       .tn-fchip {
         font-size: 12.5px; padding: 6px 13px; border-radius: 999px;
         background: var(--bg); color: var(--ink-soft); font-weight: 500;
@@ -3168,23 +3077,6 @@ ${__ACCOUNTS__ ? `      /* Una ventana de cuentas que no cabe se desplaza entera
       @media (prefers-reduced-motion: reduce) {
         .tn-spray-text { transition: none; }
       }
-
-      /* Skeleton */
-      .tn-skel {
-        background: linear-gradient(90deg, var(--bg-soft) 0%, #F0F1F4 50%, var(--bg-soft) 100%);
-        background-size: 200% 100%;
-        animation: tn-shimmer 1.4s linear infinite;
-        border-radius: 8px;
-      }
-      @keyframes tn-shimmer {
-        from { background-position: 200% 0; }
-        to   { background-position: -200% 0; }
-      }
-      .tn-skel-frame {
-        aspect-ratio: 4 / 5; border-radius: 18px; box-shadow: 0 0 0 1px var(--line);
-      }
-      .tn-skel-line { height: 14px; }
-      .tn-skel-line.sm { width: 60%; height: 11px; }
 
       /* History list */
       .tn-hist {
@@ -3566,40 +3458,6 @@ ${__ACCOUNTS__ ? `      /* Una ventana de cuentas que no cabe se desplaza entera
       }
       @keyframes tn-spin { to { transform: rotate(360deg); } }
 
-      /* ─── Paginación ───────────────────────────────────────────── */
-      .tn-pagination {
-        margin: 36px 0 24px;
-        display: flex; justify-content: center; align-items: center;
-        gap: 6px; flex-wrap: wrap;
-      }
-      .tn-pag-btn {
-        min-width: 40px; height: 40px;
-        padding: 0 14px;
-        border-radius: 999px;
-        font-size: 13.5px; font-weight: 500;
-        font-variant-numeric: tabular-nums;
-        color: var(--ink-soft); background: transparent;
-        border: 1px solid transparent;
-        display: inline-flex; align-items: center; justify-content: center;
-        transition: background 0.22s ease, color 0.22s ease,
-                    border-color 0.22s ease, transform 0.28s cubic-bezier(0.22,1,0.36,1);
-      }
-      .tn-pag-btn:hover:not(:disabled):not(.on) {
-        color: var(--ink); border-color: var(--hairline);
-        transform: translateY(-1px);
-      }
-      .tn-pag-btn:disabled { opacity: 0.3; cursor: not-allowed; }
-      .tn-pag-btn.on {
-        background: var(--ink); color: #fff; border-color: var(--ink);
-        box-shadow: var(--shadow-2);
-      }
-      .tn-pag-arrow { color: var(--ink-mute); }
-      .tn-pag-ellipsis {
-        min-width: 26px; height: 40px;
-        display: inline-flex; align-items: center; justify-content: center;
-        color: var(--ink-faint); font-size: 14px; user-select: none;
-      }
-
       /* ─── Responsive ───────────────────────────────────────────── */
       @media (max-width: 980px) {
         .tn-head { padding: 14px 24px; }
@@ -3669,7 +3527,7 @@ ${__ACCOUNTS__ ? `      /* Una ventana de cuentas que no cabe se desplaza entera
 function Header({
   view, setView, favoritesCount, historyCount,
   user, onAvatarClick, profileOpen, onCloseProfile, onLogout, onLogoutAll,
-  onSwitchToLogin, onSwitchToSignup, onEditProfile, onDeleteAccount,
+  onEditProfile, onDeleteAccount,
 }) {
   const NAV_ITEMS = [
     { k: 'search',  l: 'Buscar' },
@@ -4317,7 +4175,7 @@ const PLACEHOLDERS = [
   'Un oriental especiado con incienso y ámbar, poco común…',
 ];
 
-function SearchView({ query, setQuery, onSubmit, loading, error, onRetry, filters, setFilters, showFilters, setShowFilters, onExample }) {
+function SearchView({ query, setQuery, onSubmit, loading, error, onRetry, onExample }) {
   const inputRef = useRef(null);
   const [phIdx, setPhIdx] = useState(0);
 
@@ -4327,7 +4185,6 @@ function SearchView({ query, setQuery, onSubmit, loading, error, onRetry, filter
   }, []);
 
   const activeQ = query.trim().toLowerCase();
-  const activeFilterCount = Object.values(filters).filter((v) => v !== null).length;
 
   return (
     <main className="tn-main" style={{ padding: '0 24px' }}>
@@ -4858,8 +4715,6 @@ function HeroBottle3D() {
     scene.add(shdMesh);
     toDispose.push(shdGeo, shdMat);
 
-    const TOP_Y = Y_NECK_TOP + 0.10 + CAP_H;
-
     // Loop: flotación + rotación + ciclo de llenado del líquido +
     //   ondas en la superficie del menisco + chapoteo lateral
     //   LIQ_MIN se mantiene por encima del radio de las esquinas
@@ -5106,64 +4961,6 @@ function HeroBottle3D() {
     <div className="tn-bottle-3d">
       <div ref={mountRef} aria-hidden="true" />
       {mist && <button type="button" onClick={() => mistRef.current && mistRef.current()} className="tn-mist-btn" aria-label="Rociar el frasco" />}
-    </div>
-  );
-}
-
-/* ============================================================
-   FILTER PANEL
-   ============================================================ */
-function FilterPanel({ filters, setFilters }) {
-  const set = (key, val) =>
-    setFilters((f) => ({ ...f, [key]: f[key] === val ? null : val }));
-
-  const clear = () => setFilters({ familia: null, season: null, gender: null });
-
-  return (
-    <div className="tn-filters">
-      <div className="tn-filter-grid">
-        <FilterGroup label="Familia">
-          {FAMILIA_OPTIONS.map((f) => (
-            <button
-              key={f}
-              className={'tn-fchip' + (filters.familia === f ? ' on' : '')}
-              onClick={() => set('familia', f)}
-            >{FAMILIA_LABELS[f]}</button>
-          ))}
-        </FilterGroup>
-        <FilterGroup label="Estación">
-          {SEASON_OPTIONS.map((s) => (
-            <button
-              key={s}
-              className={'tn-fchip' + (filters.season === s ? ' on' : '')}
-              onClick={() => set('season', s)}
-            >{cap(s)}</button>
-          ))}
-        </FilterGroup>
-        <FilterGroup label="Género">
-          {GENDER_OPTIONS.map((g) => (
-            <button
-              key={g}
-              className={'tn-fchip' + (filters.gender === g ? ' on' : '')}
-              onClick={() => set('gender', g)}
-            >{cap(g)}</button>
-          ))}
-        </FilterGroup>
-      </div>
-      {Object.values(filters).some((v) => v !== null) && (
-        <button className="tn-clear" onClick={clear}>
-          × Limpiar filtros
-        </button>
-      )}
-    </div>
-  );
-}
-
-function FilterGroup({ label, children }) {
-  return (
-    <div>
-      <div className="tn-flabel">{label}</div>
-      <div className="tn-fchips">{children}</div>
     </div>
   );
 }
@@ -5699,21 +5496,20 @@ function ArchiveView({ favorites, history, toggleFavorite, onCardOpen, onRunHist
 }
 
 /* ============================================================
-   CATALOG VIEW — recorre las 31k+ fragancias con filtros y paginación.
+   CATALOG VIEW — recorre todo el catálogo con filtros y scroll infinito.
 
    Estado interno (cat):
      · familia, gender, season, minRating — filtros (single-select)
      · search       — substring sobre nombre o casa
      · sort         — 'popularity' | 'rating' | 'recent'
-     · page         — índice 0-based
 
-   Cualquier cambio de filtro/sort resetea page a 0. El pipeline:
-   filtra -> ordena -> pagina (36 por página).
+   El pipeline: filtra -> ordena -> muestra de 36 en 36 al hacer scroll;
+   cualquier cambio de filtro u orden vuelve a los primeros 36.
    ============================================================ */
 const CATALOG_PAGE_SIZE = 36;
 const CATALOG_RATING_OPTIONS = [7, 7.5, 8, 8.5, 9];
 
-function CatalogView({ favorites, toggleFavorite, onCardOpen, onGoSearch }) {
+function CatalogView({ favorites, toggleFavorite, onCardOpen }) {
   const [cat, setCat] = useState({
     familia: null,
     gender: null,
@@ -5942,58 +5738,6 @@ function CatFilterRow({ label, children }) {
   );
 }
 
-/* Paginación numérica con elipsis: 1 … 4 5 6 … 20 */
-function Pagination({ page, total, onChange }) {
-  const items = getPageRange(page + 1, total);
-  return (
-    <nav className="tn-pagination" aria-label="Paginación">
-      <button
-        className="tn-pag-btn tn-pag-arrow"
-        onClick={() => onChange(Math.max(0, page - 1))}
-        disabled={page === 0}
-        aria-label="Página anterior"
-        type="button"
-      >
-        <SvgArrowLeft size={14} />
-      </button>
-      {items.map((it, i) => (
-        it === '...' ? (
-          <span key={i} className="tn-pag-ellipsis">…</span>
-        ) : (
-          <button
-            key={i}
-            className={'tn-pag-btn' + (it === page + 1 ? ' on' : '')}
-            onClick={() => onChange(it - 1)}
-            aria-current={it === page + 1 ? 'page' : undefined}
-            type="button"
-          >{it}</button>
-        )
-      ))}
-      <button
-        className="tn-pag-btn tn-pag-arrow"
-        onClick={() => onChange(Math.min(total - 1, page + 1))}
-        disabled={page >= total - 1}
-        aria-label="Página siguiente"
-        type="button"
-      >
-        <SvgArrowRightThick size={14} />
-      </button>
-    </nav>
-  );
-}
-
-function getPageRange(current, total) {
-  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
-  const set = new Set([1, total, current, current - 1, current + 1]);
-  const pages = [...set].filter((p) => p >= 1 && p <= total).sort((a, b) => a - b);
-  const out = [];
-  for (let i = 0; i < pages.length; i++) {
-    if (i > 0 && pages[i] - pages[i - 1] > 1) out.push('...');
-    out.push(pages[i]);
-  }
-  return out;
-}
-
 /* ============================================================
    DETAIL MODAL
    ============================================================ */
@@ -6178,15 +5922,8 @@ function formatDate(ts) {
 }
 
 /* ============================================================
-   ICONOS LOCALES (los principales están en el wrapper HTML)
+   ICONOS LOCALES
    ============================================================ */
-const SvgFilter = ({ size = 18, stroke = 2 }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none"
-       stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round">
-    <path d="M3 6h18M6 12h12M10 18h4" />
-  </svg>
-);
-
 const SvgArrowRightThick = ({ size = 20 }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none"
        stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
